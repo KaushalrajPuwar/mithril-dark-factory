@@ -196,13 +196,13 @@ class ContractTests(ContractFixture):
         path = "/deployments/missing/scans"
         for role, status, code in ((None, 401, "unauthenticated"), ("team-a", 403, "forbidden"), ("scanner", 404, "not_found")):
             self.assert_error(self.request("POST", path, role, raw=b"?"), status, code)
-        self.release(day=4)
+        self.release(day=18)
         path = "/deployments/dep-a/scans"
         old = {"day": 3, "packages": [{"package": "pkg", "version": "2.0.0"}]}
         self.assert_error(self.post(path, "scanner", old, "A"), 409, "stale_time")
         self.assert_error(self.post(path, "scanner", dict(old, packages=None), "A"), 422, "validation_failed")
         self.assert_error(self.post(path, "scanner", dict(old, day=2), "A"), 409, "idempotency_key_reuse")
-        self.assert_error(self.post(path, "scanner", dict(old, day=4), "B"), 409, "unknown_release")
+        self.assert_error(self.post(path, "scanner", dict(old, day=18), "B"), 409, "unknown_release")
 
     def test_c06_reset_replaces_all_and_invalid_reset_is_atomic(self):
         self.post("/plans", "ops", {"day": 5, "slots": 0}, "R")
@@ -252,7 +252,8 @@ class ContractTests(ContractFixture):
     def test_c12_advisory_wire_shape_and_validation(self):
         advisory = self.publish(severity=0)
         self.assertEqual(advisory, {"advisory_id": "ADV", "ecosystem": "plain", "package": "pkg", "ranges": [{"introduced": None, "fixed": "2.0.0"}],
-                                    "severity": 0, "likelihood": 120, "published_day": 0, "exploited_day": None})
+                                    "severity": 0, "likelihood": 120, "published_day": 0, "exploited_day": None,
+                                    "amended_day": None, "withdrawn_day": None})
         body = {"day": 0, "advisory_id": "ADV", "package": "pkg", "ranges": advisory["ranges"], "severity": 100, "likelihood": 1000}
         self.assert_error(self.post("/advisories", "feed", body), 409, "already_exists")
         for updates in ({"severity": True}, {"severity": 101}, {"likelihood": 1001}, {"ranges": []}, {"ranges": advisory["ranges"] * 11}):
@@ -314,7 +315,8 @@ class ContractTests(ContractFixture):
         items = {int(row["advisory_id"]): row for row in self.get("/exposures")["exposures"]}
         self.assertEqual([items[s]["fix_by"] for s in (0, 39, 40, 69, 70, 89, 90, 100)], [181, 181, 91, 91, 31, 31, 8, 8])
         self.assertEqual(items[90], {"deployment_id": "dep-a", "advisory_id": "90", "ecosystem": "plain", "package": "pkg", "version": "1.0.0",
-                                     "opened_day": 1, "fix_by": 8, "exploited": True, "overdue": False, "via": ["pkg"]})
+                                     "opened_day": 1, "fix_by": 8, "exploited": True, "overdue": False,
+                                     "accepted_until": None, "via": ["pkg"]})
         self.post("/plans", "ops", {"day": 9, "slots": 0})
         self.assertTrue(next(row for row in self.get("/exposures")["exposures"] if row["advisory_id"] == "90")["overdue"])
 
@@ -379,10 +381,10 @@ class ContractTests(ContractFixture):
         path = "/deployments/dep-a/scans"
         refused = self.post(path, "scanner", bad_scan, "scan")
         self.assert_error(refused, 409, "unknown_release")
-        self.release(day=2)
+        self.release(day=16)
         stale = self.post(path, "scanner", bad_scan, "stale")
         self.assert_error(stale, 409, "stale_time")
-        self.post("/tokens", "ops", {"day": 3, "role": "scanner", "token": fixture_token("scanner-new")})
+        self.post("/tokens", "ops", {"day": 17, "role": "scanner", "token": fixture_token("scanner-new")})
         self.service.close()
         self.service = Service(self.path)
         self.assertEqual(self.post(path, "scanner-new", dict(reversed(list(bad_scan.items()))), "scan"), refused)

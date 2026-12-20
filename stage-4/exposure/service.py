@@ -7,7 +7,8 @@ from threading import RLock
 
 from .contract import (
     ID, RequestError, canonical, conflict, exposure_query, fields, historical_query, matches,
-    read_json, require, resolve, valid_key, validate_package, validate_reset, validate_version, validate_write,
+    query_pairs, read_json, require, resolve, summary_query, valid_key, validate_package,
+    validate_reset, validate_version, validate_write,
 )
 from .domain import State
 from .dependencies import DeploymentOptions, has_closing_extension, slot_key
@@ -74,7 +75,7 @@ def request_subject(state, route, identifier, team):
         return state.deployment(identifier, team)
     if route.identifier == "advisory":
         return state.advisory(identifier)
-    if route.operation == "freeze":
+    if route.operation in ("freeze", "accept_risk"):
         return team
     return None
 
@@ -84,6 +85,9 @@ MUTATIONS = {
     "yank": State.yank,
     "freeze": State.freeze,
     "advisory": State.publish,
+    "amend": State.amend,
+    "withdraw": State.withdraw,
+    "accept_risk": State.accept_risk,
     "exploited": State.exploit,
     "scan": State.scan,
     "change": State.change,
@@ -91,9 +95,12 @@ MUTATIONS = {
 }
 
 
-def prepare_write(state, route, subject, body, choose=plan_upgrades):
+def prepare_write(state, route, subject, body, choose=plan_upgrades, *, pre_stage_four=False):
     try:
-        if body["day"] < state.day:
+        earliest = state.day
+        if route.operation == "scan" and not pre_stage_four:
+            earliest = max(state.day - 14, state.legacy_watermark)
+        if body["day"] < earliest:
             conflict("stale_time")
         if route.operation == "plan":
             return state.plan(body, choose)
@@ -122,14 +129,16 @@ class Service:
     def __init__(self, database):
         self.lock = RLock()
         self.journal = Journal(database)
-        legacy_events, restrict_history = self.journal.boundary()
+        legacy_events, restrict_history, pre_stage_four_events = self.journal.boundary()
         self.state, self.completed = self._restore(
             self.journal.initial(), (json.loads(entry) for (entry,) in self.journal.entries()),
             verify=False, legacy_events=legacy_events, restrict_history=restrict_history,
+            pre_stage_four_events=pre_stage_four_events,
         )
 
     @staticmethod
-    def _restore(initial, events, *, verify, legacy_events, restrict_history, legacy_only=False):
+    def _restore(initial, events, *, verify, legacy_events, restrict_history, pre_stage_four_events,
+                 legacy_only=False):
         if verify and initial is not None:
             validate_reset(initial)
         state = State(initial)
@@ -163,21 +172,31 @@ class Service:
             if verify:
                 require(cache_key not in completed)
             route, identifier = resolve("POST", path)
+            pre_stage_four = position <= pre_stage_four_events
             if verify:
                 require(role in route.roles and route.validate is not None)
-                validate_write(route, body)
+                if pre_stage_four:
+                    require(route.operation not in ("amend", "withdraw", "accept_risk"))
+                    if route.operation == "exploited":
+                        require(type(body) is dict and "since" not in body)
+            subject = request_subject(state, route, identifier, team)
+            if verify:
+                validate_write(route, body, subject)
                 if position <= legacy_events and route.operation == "release":
                     require("requires" not in body)
                 if legacy:
                     validate_legacy_body(route, body)
-            subject = request_subject(state, route, identifier, team)
             status, payload, apply = prepare_write(
-                state, route, subject, body, saved_plan(original_payload, verify, legacy)
+                state, route, subject, body, saved_plan(original_payload, verify, legacy),
+                pre_stage_four=pre_stage_four,
             )
             if verify:
                 require(type(original_status) is int and status == original_status)
                 if position <= legacy_events and route.operation == "release" and status == 201:
                     del payload["release"]["requires"]
+                if pre_stage_four and route.operation in ("advisory", "exploited") and apply is not None:
+                    del payload["advisory"]["amended_day"]
+                    del payload["advisory"]["withdrawn_day"]
                 if legacy:
                     payload = legacy_response(payload)
                 require(canonical(payload) == canonical(original_payload))
@@ -185,6 +204,8 @@ class Service:
                 state.accept(body["day"], apply)
             if restrict_history and position == legacy_events:
                 state.history_floor = state.day
+            if position == pre_stage_four_events:
+                state.legacy_watermark = state.day
             completed[cache_key] = Completed(path, canonical(body), original_status, original_payload)
         return state, completed
 
@@ -228,22 +249,23 @@ class Service:
             if route.validate is None:
                 return 200, self._read(route, subject, query, team)
             body = read_json(raw)
-            validate_write(route, body)
+            validate_write(route, body, subject)
             valid_key(key)
             return self._write(route, subject, caller, path, key, body)
 
     def _read(self, route, subject, query, team):
         if route.operation == "get_advisory":
+            require(all(key != "known" for key, _ in query_pairs(query)))
             return {"advisory": subject.record()}
         state = self.state
         if route.operation == "exposures":
             arguments = exposure_query(query, lambda identifier: state.deployment(identifier, team),
-                                       state.history_floor, state.day)
+                                       state.history_floor, state.day, state.legacy_watermark)
             return state.exposures(team, *arguments)
-        day = historical_query(query, state.history_floor, state.day)
         if route.operation == "get_deployment":
+            day = historical_query(query, state.history_floor, state.day)
             return {"deployment": state.deployment_at(subject, day).record()}
-        return state.summary(day)
+        return state.summary(*summary_query(query, state.history_floor, state.day, state.legacy_watermark))
 
     def _write(self, route, subject, caller, path, key, body):
         cache_key = caller, key
@@ -261,15 +283,15 @@ class Service:
         return status, payload
 
     def _import(self, raw):
-        initial, events, format_name, legacy_events, restrict_history = unpack(read_json(raw))
+        initial, events, format_name, legacy_events, restrict_history, previous = unpack(read_json(raw))
         try:
             state, completed = self._restore(
                 initial, events, verify=True, legacy_events=legacy_events,
-                restrict_history=restrict_history, legacy_only=format_name == LEGACY_FORMAT,
+                restrict_history=restrict_history, pre_stage_four_events=previous, legacy_only=format_name == LEGACY_FORMAT,
             )
         except RequestError as error:
             raise RequestError(422, "validation_failed") from error
         with self.lock:
-            self.journal.replace(initial, events, legacy_events, restrict_history)
+            self.journal.replace(initial, events, legacy_events, restrict_history, previous)
             self.state, self.completed = state, completed
         return 204, None

@@ -315,6 +315,8 @@ def has_closing_extension(state, day, selected, paid, remaining):
         options = DeploymentOptions(state, deployment, classes)
         choices = selected.get(deployment.deployment_id, {})
         for advisory_id in deployment.exposures:
+            if state.accepted_until(deployment.deployment_id, advisory_id, day) is not None:
+                continue
             advisory = state.advisories[advisory_id]
             if advisory.package not in choices and options.closing_bundle(advisory, choices, paid, remaining):
                 return True

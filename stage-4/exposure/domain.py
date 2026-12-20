@@ -1,12 +1,12 @@
 """In-memory fleet model and mutation prerequisites."""
 
-from bisect import bisect_left, insort
+from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 
 from .contract import conflict, missing
 from .dependencies import Requirement, provenance
-from .history import FleetHistory
+from .history import FleetHistory, InstalledTimeline, Scan, Timeline
 from .versions import package_key, parse_version
 
 
@@ -45,7 +45,7 @@ class Deployment:
         }
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class Advisory:
     advisory_id: str
     package: tuple[str, str]
@@ -55,21 +55,28 @@ class Advisory:
     likelihood: int
     published_day: int
     exploited_day: int | None = None
+    amended_day: int | None = None
+    withdrawn_day: int | None = None
+
+    @staticmethod
+    def parse_ranges(ecosystem, ranges):
+        wire_bounds = tuple((entry["introduced"], entry["fixed"]) for entry in ranges)
+        bounds = tuple(
+            tuple(parse_version(ecosystem, text) if text is not None else None for text in interval)
+            for interval in wire_bounds
+        )
+        return bounds, wire_bounds
 
     @classmethod
     def from_body(cls, body):
         package = package_key(body)
-        wire_bounds = tuple((entry["introduced"], entry["fixed"]) for entry in body["ranges"])
-        bounds = tuple(
-            tuple(parse_version(package[0], text) if text is not None else None for text in interval)
-            for interval in wire_bounds
-        )
+        bounds, wire_bounds = cls.parse_ranges(package[0], body["ranges"])
         return cls(
             body["advisory_id"], package, bounds, wire_bounds, body["severity"], body["likelihood"], body["day"],
         )
 
     def affects(self, version):
-        return any(
+        return self.withdrawn_day is None and any(
             (start is None or version >= start) and (stop is None or version < stop)
             for start, stop in self.ranges
         )
@@ -85,6 +92,8 @@ class Advisory:
             "likelihood": self.likelihood,
             "published_day": self.published_day,
             "exploited_day": self.exploited_day,
+            "amended_day": self.amended_day,
+            "withdrawn_day": self.withdrawn_day,
         }
 
 
@@ -95,9 +104,8 @@ class Exposure:
 
     @classmethod
     def open(cls, day, severity):
-        for cutoff, duration in ((90, 7), (70, 30), (40, 90), (0, 180)):
-            if severity >= cutoff:
-                return cls(day, day + duration)
+        duration = (180, 90, 30, 7)[bisect_right((40, 70, 90), severity)]
+        return cls(day, day + duration)
 
 
 def weight(deployment, advisory, exposure, day):
@@ -109,11 +117,15 @@ class State:
     def __init__(self, initial=None):
         self.day = 0
         self.history_floor = 0
+        self.legacy_watermark = 0
+        self.sequence = 0
         self.history = FleetHistory()
         self.deployments = {}
         self.advisories = {}
         self.advisories_by_package = defaultdict(dict)
         self.installed_by_package = defaultdict(set)
+        self.exploit_sequences = {}
+        self.acceptances = {}
         self.releases = {}
         self.release_text = defaultdict(dict)
         self.requirements = {}
@@ -122,7 +134,7 @@ class State:
         self.tokens = {}
         self.callers = {}
         self.used_tokens = set()
-        self.cached_summary = None
+        self.cached_summaries = {}
         if initial is not None:
             for role in ("feed", "scanner", "ops"):
                 self._set_token((role, None), initial[f"{role}_token"])
@@ -136,7 +148,7 @@ class State:
             }
         self.deployment_ids = sorted(self.deployments)
         for deployment in self.deployments.values():
-            self.history.record_deployment(0, deployment)
+            self.history.settings[deployment.deployment_id].record(0, 0, (deployment.criticality, deployment.windows))
 
     def _set_token(self, caller, value):
         if caller in self.callers:
@@ -195,24 +207,59 @@ class State:
             conflict("already_exists")
 
         def apply():
-            self.advisories[identifier] = item
-            self.advisories_by_package[item.package][identifier] = item
-            for deployment_id in self.installed_by_package.get(item.package, ()):
-                deployment = self.deployments[deployment_id]
-                if item.affects(deployment.packages[item.package].identity):
-                    self._set_exposure(deployment, identifier, item.published_day,
-                                       Exposure.open(item.published_day, item.severity))
+            self._record_revision(item, body["day"])
 
         return 201, {"advisory": item.record()}, apply
 
+    def _record_revision(self, item, day):
+        identifier, package = item.advisory_id, item.package
+        self.advisories[identifier] = item
+        self.advisories_by_package[package][identifier] = item
+        self.history.advisories[identifier].record(day, self.sequence, item)
+        for deployment_id in self.installed_by_package.get(package, ()):
+            deployment = self.deployments[deployment_id]
+            exposures = deployment.exposures
+            if item.affects(deployment.packages[package].identity):
+                previous = exposures.get(identifier)
+                opened_day = previous.opened_day if previous is not None else day
+                exposures[identifier] = Exposure.open(opened_day, item.severity)
+            else:
+                exposures.pop(identifier, None)
+
+    def amend(self, item, body):
+        self._require_active(item)
+        bounds, wire_bounds = item.ranges, item.wire_bounds
+        if "ranges" in body:
+            bounds, wire_bounds = item.parse_ranges(item.package[0], body["ranges"])
+        day = body["day"]
+        updated = replace(item, ranges=bounds, wire_bounds=wire_bounds,
+                          severity=body.get("severity", item.severity), amended_day=day)
+        return 200, {"advisory": updated.record()}, lambda: self._record_revision(updated, day)
+
+    def withdraw(self, item, body):
+        self._require_active(item)
+        day = body["day"]
+        updated = replace(item, withdrawn_day=day)
+        return 200, {"advisory": updated.record()}, lambda: self._record_revision(updated, day)
+
+    @staticmethod
+    def _require_active(item):
+        if item.withdrawn_day is not None:
+            conflict("withdrawn")
+
     def exploit(self, item, body):
+        self._require_active(item)
         if item.exploited_day is not None:
             conflict("already_exploited")
-        updated = replace(item, exploited_day=body["day"])
+        effective = body.get("since", body["day"])
+        if effective < item.published_day:
+            conflict("before_publication")
+        updated = replace(item, exploited_day=effective)
 
         def apply():
             self.advisories[item.advisory_id] = updated
             self.advisories_by_package[item.package][item.advisory_id] = updated
+            self.exploit_sequences[item.advisory_id] = self.sequence
 
         return 200, {"advisory": updated.record()}, apply
 
@@ -226,30 +273,72 @@ class State:
                 conflict("unknown_release")
             packages[package] = InstalledVersion(version, text)
         day = body["day"]
-        updated = replace(
-            deployment, packages=packages, last_scan_day=day, via=provenance(packages, self.requirements),
-        )
+        identifier = deployment.deployment_id
+        latest = deployment.last_scan_day is None or day >= deployment.last_scan_day
+        scan = Scan(day, packages, provenance(packages, self.requirements))
+        updated = replace(deployment, packages=packages, last_scan_day=day, via=scan.via) if latest else deployment
 
         def apply():
-            self.deployments[deployment.deployment_id] = updated
-            self.history.record_deployment(day, updated)
-            for name in deployment.packages.keys() - packages.keys():
-                self.installed_by_package[name].remove(deployment.deployment_id)
-                for identifier in self.advisories_by_package.get(name, ()):
-                    self._set_exposure(updated, identifier, day, None)
-            for name, version in packages.items():
-                previous = deployment.packages.get(name)
-                if previous is not None and version.identity == previous.identity:
-                    continue
-                if previous is None:
-                    self.installed_by_package[name].add(deployment.deployment_id)
-                for identifier, item in self.advisories_by_package.get(name, {}).items():
-                    if not item.affects(version.identity):
-                        self._set_exposure(updated, identifier, day, None)
-                    elif identifier not in updated.exposures:
-                        self._set_exposure(updated, identifier, day, Exposure.open(day, item.severity))
+            self.history.scans[identifier].record(day, self.sequence, scan)
+            if day < self.day:
+                # An inserted scan can split or extend a current exposure even
+                # when a later scan still determines the installed packages.
+                updated.exposures = {
+                    advisory.advisory_id: exposure
+                    for advisory, exposure in self._historical_open(updated, self.day, self.sequence)
+                }
+            else:
+                self._advance_scan(deployment, updated, day)
+            if latest:
+                for name in deployment.packages.keys() - packages.keys():
+                    self.installed_by_package[name].remove(identifier)
+                for name in packages.keys() - deployment.packages.keys():
+                    self.installed_by_package[name].add(identifier)
+                self.deployments[identifier] = updated
 
         return 200, {"deployment": updated.record()}, apply
+
+    def _advance_scan(self, deployment, updated, day):
+        packages = updated.packages
+        exposures = updated.exposures
+        for name in deployment.packages.keys() - packages.keys():
+            for identifier in self.advisories_by_package.get(name, ()):
+                exposures.pop(identifier, None)
+        for name, version in packages.items():
+            previous = deployment.packages.get(name)
+            if previous is not None and version.identity == previous.identity:
+                continue
+            for identifier, item in self.advisories_by_package.get(name, {}).items():
+                if not item.affects(version.identity):
+                    exposures.pop(identifier, None)
+                elif identifier not in exposures:
+                    exposures[identifier] = Exposure.open(day, item.severity)
+
+    def accept_risk(self, team, body):
+        identifier, advisory_id = body["deployment_id"], body["advisory_id"]
+        deployment = self.deployment(identifier, team)
+        if advisory_id not in deployment.exposures:
+            conflict("not_exposed")
+        day, until = body["day"], body["until"]
+        pair = identifier, advisory_id
+
+        def apply():
+            timeline = self.acceptances.setdefault(pair, Timeline())
+            previous = timeline.values[-1] if timeline.values else 0
+            timeline.record(day, self.sequence, max(previous, until))
+
+        return 201, {"acceptance": {"deployment_id": identifier, "advisory_id": advisory_id,
+                                     "from": day, "until": until}}, apply
+
+    def accepted_until(self, deployment_id, advisory_id, day, cutoff=None):
+        timeline = self.acceptances.get((deployment_id, advisory_id))
+        if timeline is None:
+            return None
+        if cutoff is None and day >= self.day:
+            until = timeline.values[-1]
+        else:
+            until = timeline.at(day, self.sequence if cutoff is None else cutoff)
+        return until if until is not None and until >= day else None
 
     def freeze(self, team, body):
         deployment = self.deployment(body["deployment_id"], team)
@@ -275,7 +364,9 @@ class State:
 
         def apply():
             self.deployments[deployment.deployment_id] = updated
-            self.history.record_deployment(body["day"], updated)
+            self.history.settings[deployment.deployment_id].record(
+                body["day"], self.sequence, (updated.criticality, updated.windows),
+            )
 
         return 200, {"deployment": updated.record()}, apply
 
@@ -305,31 +396,66 @@ class State:
         return 201, {"plan": plan}, apply
 
     def accept(self, day, apply):
+        self.sequence += 1
         apply()
-        self.day = day
-        self.cached_summary = None
+        if day > self.day:
+            self.day = day
+            self.history.advance(day, self.sequence)
 
-    def _set_exposure(self, deployment, identifier, day, exposure):
-        if exposure is None:
-            if deployment.exposures.pop(identifier, None) is None:
-                return
-        else:
-            deployment.exposures[identifier] = exposure
-        self.history.record_exposure(day, deployment.deployment_id, identifier, exposure)
-
-    def deployment_at(self, deployment, day):
-        if day == self.day:
+    def deployment_at(self, deployment, day, cutoff=None):
+        if cutoff is None:
+            cutoff = self.sequence
+        if day == self.day and cutoff == self.sequence:
             return deployment
-        return self.history.deployments[deployment.deployment_id].at(day)
+        identifier = deployment.deployment_id
+        criticality, windows = self.history.settings[identifier].at(day, cutoff)
+        timeline = self.history.scans.get(identifier)
+        scan = timeline.at(day, cutoff) if timeline is not None else None
+        return replace(deployment, criticality=criticality, windows=windows,
+                       packages=scan.packages if scan is not None else {},
+                       via=scan.via if scan is not None else {},
+                       last_scan_day=scan.day if scan is not None else None)
 
-    def _open_at(self, deployment, day):
-        if day == self.day:
-            return deployment.exposures.items()
-        return self.history.exposures_at(deployment.deployment_id, day)
+    def _historical_open(self, deployment, day, cutoff, ecosystem=None):
+        if not deployment.packages:
+            return
+        scans = self.history.scans[deployment.deployment_id]
+        scan_index = scans.index_at(day, cutoff)
+        for package in deployment.packages:
+            if ecosystem is not None and package[0] != ecosystem:
+                continue
+            versions = None
+            for identifier in self.advisories_by_package.get(package, ()):
+                revisions = self.history.advisories[identifier]
+                index = revisions.index_at(day, cutoff)
+                if index < 0:
+                    continue
+                advisory = revisions.values[index]
+                if advisory.withdrawn_day is not None:
+                    continue
+                if versions is None:
+                    versions = InstalledTimeline(scans, scan_index, package, cutoff)
+                opened_day = self.history.opening(versions, revisions, index, cutoff)
+                if opened_day is not None:
+                    yield advisory, Exposure.open(opened_day, advisory.severity)
 
-    def exposures(self, team, deployment_id, limit, after, ecosystem, day=None):
+    def _open_at(self, deployment, day, cutoff, ecosystem=None):
+        if day == self.day and cutoff == self.sequence:
+            for identifier, exposure in deployment.exposures.items():
+                advisory = self.advisories[identifier]
+                if ecosystem is None or advisory.package[0] == ecosystem:
+                    yield advisory, exposure
+        else:
+            yield from self._historical_open(deployment, day, cutoff, ecosystem)
+
+    def _exploited(self, identifier, day, cutoff):
+        effective = self.advisories[identifier].exploited_day
+        return effective is not None and effective <= day and self.exploit_sequences[identifier] <= cutoff
+
+    def exposures(self, team, deployment_id, limit, after, ecosystem, day=None, known=None):
         if day is None:
             day = self.day
+        cutoff = self.sequence if known is None else self.history.cutoff(known, self.sequence)
         result = []
         if deployment_id is None:
             start = bisect_left(self.deployment_ids, after[0])
@@ -340,15 +466,15 @@ class State:
             deployment = self.deployments[identifier]
             if team is not None and deployment.team_id != team:
                 continue
-            deployment = self.deployment_at(deployment, day)
-            for advisory_id, exposure in sorted(self._open_at(deployment, day)):
+            deployment = self.deployment_at(deployment, day, cutoff)
+            for advisory, exposure in sorted(self._open_at(deployment, day, cutoff, ecosystem),
+                                             key=lambda pair: pair[0].advisory_id):
+                advisory_id = advisory.advisory_id
                 if (identifier, advisory_id) <= after:
-                    continue
-                advisory = self.advisories[advisory_id]
-                if ecosystem is not None and advisory.package[0] != ecosystem:
                     continue
                 if len(result) == limit:
                     return {"exposures": result, "has_more": True}
+                accepted_until = self.accepted_until(identifier, advisory_id, day, cutoff)
                 result.append({
                     "deployment_id": identifier,
                     "advisory_id": advisory_id,
@@ -357,26 +483,32 @@ class State:
                     "version": deployment.packages[advisory.package].text,
                     "opened_day": exposure.opened_day,
                     "fix_by": exposure.fix_by,
-                    "exploited": advisory.exploited_day is not None and advisory.exploited_day <= day,
-                    "overdue": day > exposure.fix_by,
+                    "exploited": self._exploited(advisory_id, day, cutoff),
+                    "overdue": accepted_until is None and day > exposure.fix_by,
+                    "accepted_until": accepted_until,
                     "via": list(deployment.via[advisory.package]),
                 })
         return {"exposures": result, "has_more": False}
 
-    def summary(self, day=None):
+    def summary(self, day=None, known=None):
         if day is None:
             day = self.day
-        if day == self.day and self.cached_summary is not None:
-            return self.cached_summary
+        cutoff = self.sequence if known is None else self.history.cutoff(known, self.sequence)
+        cache_key = day, cutoff
+        if cache_key in self.cached_summaries:
+            return self.cached_summaries[cache_key]
         open_count = overdue = exploited = risk = 0
         for deployment in self.deployments.values():
-            deployment = self.deployment_at(deployment, day)
-            for identifier, exposure in self._open_at(deployment, day):
-                advisory = self.advisories[identifier]
+            deployment = self.deployment_at(deployment, day, cutoff)
+            for advisory, exposure in self._open_at(deployment, day, cutoff):
+                identifier = advisory.advisory_id
+                is_exploited = self._exploited(identifier, day, cutoff)
                 open_count += 1
-                overdue += day > exposure.fix_by
-                exploited += advisory.exploited_day is not None and advisory.exploited_day <= day
-                risk += weight(deployment, advisory, exposure, day)
+                exploited += is_exploited
+                if self.accepted_until(deployment.deployment_id, identifier, day, cutoff) is None:
+                    is_overdue = day > exposure.fix_by
+                    overdue += is_overdue
+                    risk += deployment.criticality * advisory.severity * (10 if is_exploited else 1) * (5 if is_overdue else 1)
         result = {
             "day": day,
             "open_exposures": open_count,
@@ -384,6 +516,8 @@ class State:
             "exploited_open": exploited,
             "risk": risk,
         }
-        if day == self.day:
-            self.cached_summary = result
+        # An accepted prefix never changes, even when newer scans refer back to it.
+        if len(self.cached_summaries) == 32:
+            del self.cached_summaries[next(iter(self.cached_summaries))]
+        self.cached_summaries[cache_key] = result
         return result

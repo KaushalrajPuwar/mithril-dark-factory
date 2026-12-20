@@ -22,6 +22,9 @@ MESSAGES = {
     "already_released": "That package version has already been released.",
     "already_exists": "That advisory already exists.",
     "already_exploited": "That advisory has already been flagged.",
+    "before_publication": "The exploitation day precedes the publication.",
+    "withdrawn": "That advisory has been withdrawn.",
+    "not_exposed": "That deployment has no open exposure to the advisory.",
     "unknown_release": "The scan refers to an unreleased package version.",
     "already_yanked": "That package version has already been yanked.",
     "already_planned": "A plan already exists for that day.",
@@ -179,14 +182,33 @@ def validate_advisory(body):
     ecosystem, _ = validate_package(body)
     integer(body["severity"], 0, 100)
     integer(body["likelihood"], 0, 1000)
-    ranges = body["ranges"]
+    validate_ranges(ecosystem, body["ranges"])
+
+
+def validate_ranges(ecosystem, ranges):
     require(type(ranges) is list and 1 <= len(ranges) <= 10)
     for bounds in ranges:
         validate_range(ecosystem, bounds)
 
 
-def validate_exploited(body):
+def validate_amendment(body, advisory):
+    fields(body, ("day",), ("ranges", "severity"))
+    require(len(body) >= 2)
+    if "ranges" in body:
+        validate_ranges(advisory.package[0], body["ranges"])
+    if "severity" in body:
+        integer(body["severity"], 0, 100)
+
+
+def validate_withdrawal(body):
     fields(body, ("day",))
+
+
+def validate_exploited(body):
+    fields(body, ("day",), ("since",))
+    if "since" in body:
+        integer(body["day"], 0)
+        integer(body["since"], 0, body["day"])
 
 
 def validate_scan(body):
@@ -233,6 +255,13 @@ def validate_freeze(body):
     integer(body["until"], body["from"])
 
 
+def validate_acceptance(body):
+    fields(body, ("day", "deployment_id", "advisory_id", "until"))
+    require(matches(body["deployment_id"], ID) and matches(body["advisory_id"], ID))
+    integer(body["day"], 0)
+    integer(body["until"], body["day"])
+
+
 @dataclass(frozen=True, slots=True)
 class Route:
     operation: str
@@ -245,6 +274,7 @@ ROUTES = {
     ("POST", "/releases"): Route("release", ("feed",), validate=validate_release),
     ("POST", "/yanks"): Route("yank", ("feed",), validate=validate_yank),
     ("POST", "/freezes"): Route("freeze", ("ops", "team"), validate=validate_freeze),
+    ("POST", "/acceptances"): Route("accept_risk", ("ops", "team"), validate=validate_acceptance),
     ("POST", "/advisories"): Route("advisory", ("feed",), validate=validate_advisory),
     ("POST", "/tokens"): Route("rotate", ("ops",), validate=validate_rotation),
     ("POST", "/plans"): Route("plan", ("ops",), validate=validate_plan),
@@ -252,6 +282,8 @@ ROUTES = {
     ("GET", "/exposures"): Route("exposures", ("ops", "team")),
     ("GET", "/advisories/*"): Route("get_advisory", ("ops",), "advisory"),
     ("POST", "/advisories/*/exploited"): Route("exploited", ("feed",), "advisory", validate_exploited),
+    ("POST", "/advisories/*/amendments"): Route("amend", ("feed",), "advisory", validate_amendment),
+    ("POST", "/advisories/*/withdrawal"): Route("withdraw", ("feed",), "advisory", validate_withdrawal),
     ("GET", "/deployments/*"): Route("get_deployment", ("ops", "team"), "deployment"),
     ("POST", "/deployments/*/scans"): Route("scan", ("scanner",), "deployment", validate_scan),
     ("POST", "/deployments/*/changes"): Route("change", ("ops",), "deployment", validate_change),
@@ -271,8 +303,11 @@ def resolve(method, path):
     missing()
 
 
-def validate_write(route, body):
-    route.validate(body)
+def validate_write(route, body, subject):
+    if route.operation == "amend":
+        route.validate(body, subject)
+    else:
+        route.validate(body)
     integer(body["day"], 0)
 
 
@@ -301,13 +336,29 @@ def historical_query(query, floor, latest):
     return historical_day(pairs[0][1] if pairs else None, floor, latest)
 
 
-def exposure_query(query, visible, floor, latest):
+def fleet_days(pairs, values, floor, latest, known_floor):
+    require(sum(key == "as_of" for key, _ in pairs) <= 1)
+    day = historical_day(values.get("as_of"), floor, latest)
+    require(sum(key == "known" for key, _ in pairs) <= 1)
+    if "known" not in values:
+        return day, None
+    require("as_of" in values)
+    return day, historical_day(values["known"], max(day, known_floor), latest)
+
+
+def summary_query(query, floor, latest, known_floor):
+    pairs = query_pairs(query)
+    require(all(key in ("as_of", "known") for key, _ in pairs))
+    return fleet_days(pairs, dict(pairs), floor, latest, known_floor)
+
+
+def exposure_query(query, visible, floor, latest, known_floor):
     pairs = query_pairs(query)
     values = dict(pairs)
     deployment_id = values.get("deployment_id")
     if deployment_id is not None:
         visible(deployment_id)
-    filters = [key for key, _ in pairs if key != "as_of"]
+    filters = [key for key, _ in pairs if key not in ("as_of", "known")]
     require(len(filters) == len(set(filters)) and set(filters) <= {"deployment_id", "limit", "after", "ecosystem"})
     ecosystem = values.get("ecosystem")
     require(ecosystem is None or ecosystem in ECOSYSTEMS)
@@ -319,6 +370,4 @@ def exposure_query(query, visible, floor, latest):
     integer(limit, 1, 500)
     after = tuple(values["after"].split("/")) if "after" in values else ("", "")
     require("after" not in values or len(after) == 2 and all(matches(part, ID) for part in after))
-    require(sum(key == "as_of" for key, _ in pairs) <= 1)
-    day = historical_day(values.get("as_of"), floor, latest)
-    return deployment_id, limit, after, ecosystem, day
+    return deployment_id, limit, after, ecosystem, *fleet_days(pairs, values, floor, latest, known_floor)

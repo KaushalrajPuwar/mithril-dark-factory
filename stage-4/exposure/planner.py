@@ -84,16 +84,23 @@ def members(mask):
 
 
 class Site:
-    def __init__(self, state, deployment, forecast, packages, classes):
+    def __init__(self, state, deployment, forecast, packages, classes, accepted):
         self.deployment = deployment
         self.options = DeploymentOptions(state, deployment, classes)
         self.forecast = forecast
         self.packages = packages
+        self.accepted = accepted
         self.selected = {}
         self.scores = {}
         self.closers = {}
         next_window = next((offset for offset in range(1, 22) if deployment.eligible(forecast.day + offset)), 22)
         self.horizon = 7 + next_window
+
+    def unaccepted_mask(self, risk, affected):
+        if not self.accepted:
+            return affected
+        return sum(1 << index for index in members(affected)
+                   if risk.advisories[index].advisory_id not in self.accepted)
 
     def impacts(self, package):
         if package not in self.scores:
@@ -103,10 +110,11 @@ class Site:
                 return self.scores[package]
             installed = self.options.current[package]
             current = risk.mask(installed)
-            open_indices = tuple(members(current))
+            actionable = self.unaccepted_mask(risk, current)
+            open_indices = tuple(members(actionable))
             deadlines = tuple(self.deployment.exposures[risk.advisories[index].advisory_id].fix_by
                               for index in open_indices)
-            key = installed, deadlines, self.horizon
+            key = installed, actionable, deadlines, self.horizon
             if key not in risk.scores:
                 active = {index: self.forecast.cost(risk.advisories[index], deadline, self.horizon)
                           for index, deadline in zip(open_indices, deadlines)}
@@ -115,7 +123,7 @@ class Site:
                 for version in self.options.targets(package):
                     affected = risk.mask(version)
                     if affected not in by_mask:
-                        closed = current & ~affected
+                        closed = actionable & ~affected
                         benefit = sum(active[index] for index in members(closed))
                         introduced = sum(self.forecast.hypothetical(risk.advisories[index], self.horizon)
                                          for index in members(affected & ~current))
@@ -131,7 +139,7 @@ class Site:
 
     def clear_benefit(self, package):
         risk = self.packages[package]
-        current = risk.mask(self.options.current[package])
+        current = self.unaccepted_mask(risk, risk.mask(self.options.current[package]))
         return self.deployment.criticality * sum(self.forecast.cost(
             risk.advisories[index], self.deployment.exposures[risk.advisories[index].advisory_id].fix_by,
             self.horizon,
@@ -162,7 +170,7 @@ class Site:
         if package in self.closers:
             return self.closers[package]
         risk = self.packages[package]
-        current = risk.mask(self.options.current[package])
+        current = self.unaccepted_mask(risk, risk.mask(self.options.current[package]))
         return (version for version in reversed(self.options.targets(package)) if current & ~risk.mask(version))
 
 
@@ -194,6 +202,8 @@ def unconstrained_latest(state, day, slots):
         next_window = next((offset for offset in range(1, 22) if deployment.eligible(day + offset)), 22)
         package_gains = defaultdict(int)
         for advisory_id, exposure in deployment.exposures.items():
+            if state.accepted_until(deployment_id, advisory_id, day) is not None:
+                continue
             advisory = state.advisories[advisory_id]
             package = advisory.package
             if package not in targets:
@@ -307,8 +317,11 @@ def plan_upgrades(state, day, slots):
     def collect_more():
         return monotonic() < collect_until
 
-    package_risk = {package: PackageRisk(rows.values(), state.releases.get(package, ()), state.yanked.get(package, ()))
-                    for package, rows in state.advisories_by_package.items()}
+    package_risk = {
+        package: PackageRisk((item for item in rows.values() if item.withdrawn_day is None),
+                             state.releases.get(package, ()), state.yanked.get(package, ()))
+        for package, rows in state.advisories_by_package.items()
+    }
     release_classes = ReleaseClasses(state.requirements)
     forecast = Forecast(day)
     sites = []
@@ -317,12 +330,18 @@ def plan_upgrades(state, day, slots):
     for deployment in state.deployments.values():
         if not deployment.exposures or not deployment.eligible(day):
             continue
-        site = Site(state, deployment, forecast, package_risk, release_classes)
-        sites.append(site)
+        accepted = {identifier for identifier in deployment.exposures
+                    if state.acceptances and state.accepted_until(deployment.deployment_id, identifier, day) is not None}
         exposure_weight = defaultdict(int)
         for advisory_id, exposure in deployment.exposures.items():
+            if advisory_id in accepted:
+                continue
             advisory = state.advisories[advisory_id]
             exposure_weight[advisory.package] += 1 + weight(deployment, advisory, exposure, day)
+        if not exposure_weight:
+            continue
+        site = Site(state, deployment, forecast, package_risk, release_classes, accepted)
+        sites.append(site)
         for package, risk in exposure_weight.items():
             package_weight[package] += risk
             exposed_sites[package].append((site, risk))

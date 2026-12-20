@@ -159,26 +159,44 @@ class RuntimeTests(unittest.TestCase):
             "day": 10, "package": "pkg", "advisory_id": "ADV", "severity": 90, "likelihood": 0,
             "ranges": [{"introduced": None, "fixed": None}],
         }, "advisory")[0], 201)
+        flag = self.request("POST", "/advisories/ADV/exploited", "feed-rotated", {"day": 11, "since": 10}, "flag")
+        self.assertEqual(flag[0], 200)
+        acceptance = {"day": 11, "until": 22, "deployment_id": "dep-a", "advisory_id": "ADV"}
+        accepted_risk = self.request("POST", "/acceptances", "team-a", acceptance, "risk")
+        self.assertEqual(accepted_risk[0], 201)
+        late = {"day": 10, "packages": []}
+        late_response = self.request("POST", "/deployments/dep-a/scans", "scanner", late, "late")
+        self.assertEqual(late_response[0], 200)
+        known = self.request("GET", "/summary?as_of=10&known=10", "ops")
+        self.assertEqual(known, (200, {"day": 10, "open_exposures": 1, "exploited_open": 0, "overdue": 0,
+                                       "risk": 270}))
         historic = self.request("GET", "/deployments/dep-a?as_of=9", "ops")
         exposures = self.request("GET", "/exposures", "ops")
         process = self.process
         self.stop()
         self.assertEqual(process.returncode, -signal.SIGKILL)
         self.start()
-        self.assertEqual(self.request("GET", "/summary", "ops")[1]["day"], 10)
+        self.assertEqual(self.request("GET", "/summary", "ops")[1]["day"], 11)
         self.assertEqual(self.request("GET", "/summary?as_of=9", "ops")[1]["open_exposures"], 0)
+        self.assertEqual(self.request("GET", "/summary?as_of=10&known=10", "ops"), known)
         self.assertEqual(self.request("GET", "/deployments/dep-a?as_of=9", "ops"), historic)
         self.assertEqual(self.request("GET", "/exposures", "ops"), exposures)
         self.assertEqual(self.request("POST", "/releases", "feed-rotated", body, "accepted"), accepted)
         self.assertEqual(self.request("POST", "/releases", "feed-rotated", body, "refused"), refused)
-        self.assertEqual(self.request("POST", "/deployments/dep-a/scans", "scanner", dict(scan, day=11), "subsequent")[0], 200)
+        self.assertEqual(self.request("POST", "/advisories/ADV/exploited", "feed-rotated", {"day": 11, "since": 10},
+                                      "flag"), flag)
+        self.assertEqual(self.request("POST", "/acceptances", "team-a", acceptance, "risk"), accepted_risk)
+        self.assertEqual(self.request("POST", "/deployments/dep-a/scans", "scanner", late, "late"), late_response)
+        self.assertEqual(self.request("POST", "/deployments/dep-a/scans", "scanner", dict(scan, day=12), "subsequent")[0],
+                         200)
+        self.assertEqual(self.request("GET", "/exposures", "ops")[1]["exposures"][0]["accepted_until"], 22)
 
     def test_c01_c36_runnable_packaging_has_no_nested_repository(self):
         dockerfile = (STAGE / "Dockerfile").read_text()
         runbook = (STAGE / "RUN.md").read_text()
         self.assertIn('CMD ["python", "-m", "exposure.http"]', dockerfile)
-        self.assertIn("docker build -t exposure-stage-3 . && docker run -d", runbook)
-        self.assertIn("docker kill -s KILL exposure-stage-3", runbook)
+        self.assertIn("docker build -t exposure-stage-4 . && docker run -d", runbook)
+        self.assertIn("docker kill -s KILL exposure-stage-4", runbook)
         self.assertIn("/health", runbook)
         self.assertEqual(list(STAGE.rglob(".git")), [])
 

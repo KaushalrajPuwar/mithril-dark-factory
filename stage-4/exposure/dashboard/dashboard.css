@@ -14,6 +14,7 @@
   --overdue: #a5651d;
   --exploited: #a74335;
   --compound: #754369;
+  --accepted: #39678a;
   --critical-bg: #fbf0eb;
   --error: #913027;
   --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -36,6 +37,7 @@
   --overdue: #e2aa62;
   --exploited: #f19080;
   --compound: #d8a0cf;
+  --accepted: #94c4e4;
   --critical-bg: #352824;
   --error: #ffaba1;
 }
@@ -149,6 +151,8 @@ button:disabled { opacity: .55; cursor: default; }
 .shape.exploited { border-radius: 2px; background: var(--exploited); }
 .shape.overdue { border-radius: 1px; background: var(--overdue); transform: rotate(45deg) scale(.78); }
 .shape.compound { border-radius: 2px; background: var(--compound); transform: rotate(45deg) scale(.78); }
+.shape.accepted { border: 2px solid var(--accepted); background: transparent; }
+.shape.exploited-accepted { border: 2px solid var(--accepted); background: var(--exploited); }
 .shape.risk { border: 2px solid var(--muted); background: transparent; }
 .shape.day { border-radius: 1px; border: 1px solid var(--muted); background: transparent; }
 
@@ -164,6 +168,8 @@ button:disabled { opacity: .55; cursor: default; }
 .mark-exploited { fill: var(--exploited); }
 .mark-overdue { fill: var(--overdue); }
 .mark-compound { fill: var(--compound); }
+.mark-accepted, .mark-exploited-accepted { fill: var(--accepted); }
+.mark-exploited-accepted { stroke: var(--exploited); stroke-width: 2; }
 .mark-ecosystem { fill: var(--open); }
 .chart-mark { cursor: default; }
 .chart-mark:hover, .chart-mark:focus { stroke: var(--ink); stroke-width: 1; outline: none; }

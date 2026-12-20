@@ -16,12 +16,14 @@ const freshness = byId("freshness");
 const statusButtons = document.querySelectorAll("[data-status]");
 const sortButtons = document.querySelectorAll("[data-sort]");
 const summaryFields = ["day", "open_exposures", "overdue", "exploited_open", "risk"];
-const integerFields = new Set([...summaryFields, "opened_day", "fix_by"]);
+const integerFields = new Set([...summaryFields, "opened_day", "fix_by", "accepted_until"]);
 const statuses = [
   ["compound", "Exploited + overdue"],
   ["exploited", "Exploited"],
+  ["exploited-accepted", "Exploited + accepted"],
   ["overdue", "Overdue"],
   ["open", "Open"],
+  ["accepted", "Accepted"],
 ];
 const ecosystems = [["plain", "Plain"], ["wren", "Wren"], ["heron", "Heron"], ["crane", "Crane"]];
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -80,11 +82,13 @@ function rectangle(parent, attributes) {
 }
 
 function statusOf(exposure) {
+  if (exposure.accepted_until != null) return exposure.exploited ? "exploited-accepted" : "accepted";
   if (exposure.exploited) return exposure.overdue ? "compound" : "exploited";
   return exposure.overdue ? "overdue" : "open";
 }
 
 function deadlineText(exposure) {
+  if (exposure.accepted_until != null) return `Risk accepted through day ${exposure.accepted_until}`;
   const diff = exposure.fix_by - snapshot.summary.day;
   if (diff === 0n) return "Due today";
   if (diff < 0n) return `${-diff} ${diff === -1n ? "day" : "days"} overdue`;
@@ -134,10 +138,12 @@ function exposureRow(exposure) {
 
   const stateCell = element("td");
   const label = element("span", undefined, "status-label");
-  const state = element("span", exposure.exploited ? "exploited" : statusOf(exposure), "primary-state");
+  const contractState = exposure.exploited ? "exploited" : exposure.overdue ? "overdue" : "open";
+  const state = element("span", contractState, "primary-state");
   state.dataset.testid = `${key}-state`;
   label.append(shape(statusOf(exposure)), state);
   if (exposure.exploited && exposure.overdue) label.append(element("span", "+ overdue"));
+  if (exposure.accepted_until != null) label.append(element("span", "+ accepted"));
   stateCell.append(label);
 
   row.append(deployment, advisory, packageCell, version, due, stateCell);
@@ -208,7 +214,9 @@ function visibleRows() {
   const rows = snapshot.rows.filter(exposure => {
     const state = statusOf(exposure);
     const matchesStatus = statusFilter === "all" || statusFilter === state ||
-      (state === "compound" && (statusFilter === "exploited" || statusFilter === "overdue"));
+      (statusFilter === "exploited" && exposure.exploited) ||
+      (statusFilter === "overdue" && exposure.overdue) ||
+      (statusFilter === "accepted" && exposure.accepted_until != null);
     const matchesText = !text || [
       exposure.deployment_id, exposure.advisory_id, exposure.package, exposure.ecosystem, exposure.version,
     ].some(value => value.toLowerCase().includes(text));
