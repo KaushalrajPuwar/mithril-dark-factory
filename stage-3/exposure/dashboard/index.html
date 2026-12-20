@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="/dashboard-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+  <title>Exposure · Fleet operations</title>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Exposure</div>
+      <button class="theme-button" id="theme" type="button" aria-pressed="false">
+        <span class="theme-icon" aria-hidden="true"></span> Dark mode
+      </button>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <div class="intro-heading">
+        <h1 id="title">Fleet operations</h1>
+        <p class="muted">Open advisories and patch deadlines across your deployments.</p>
+      </div>
+      <form class="access" id="access">
+        <label for="token">Ops token</label>
+        <div class="access-controls">
+          <div class="secret-field">
+            <input id="token" data-testid="dashboard-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off">
+            <button id="visibility" type="button" aria-controls="token">Show</button>
+          </div>
+          <button class="primary" data-testid="dashboard-open" type="submit">Open dashboard</button>
+          <button class="secondary refresh" data-testid="dashboard-refresh" type="button" disabled>
+            <span aria-hidden="true">↻</span> Refresh
+          </button>
+        </div>
+        <div class="access-feedback">
+          <p class="error" data-testid="dashboard-error" role="alert" hidden>Enter a current ops token to view the fleet.</p>
+          <p id="load-error" class="error" role="alert" hidden>The fleet could not be loaded. Try refreshing.</p>
+          <p id="freshness" class="muted" role="status"></p>
+        </div>
+      </form>
+    </section>
+
+    <div id="fleet" hidden>
+      <section class="summary" aria-label="Fleet summary">
+        <dl class="kpis">
+          <div class="kpi kpi-exploited"><dt><span class="shape exploited" aria-hidden="true"></span>Exploited</dt><dd data-testid="summary-exploited-open"></dd><small>Open with exploitation flagged</small></div>
+          <div class="kpi kpi-overdue"><dt><span class="shape overdue" aria-hidden="true"></span>Overdue</dt><dd data-testid="summary-overdue"></dd><small>Past the fix-by day</small></div>
+          <div class="kpi"><dt><span class="shape risk" aria-hidden="true"></span>Fleet risk</dt><dd data-testid="summary-risk"></dd><small>Total weighted exposure</small></div>
+          <div class="kpi"><dt><span class="shape open" aria-hidden="true"></span>Open exposures</dt><dd data-testid="summary-open-exposures"></dd><small>Across every ecosystem</small></div>
+          <div class="kpi"><dt><span class="shape day" aria-hidden="true"></span>Current day</dt><dd data-testid="summary-day"></dd><small>Latest accepted fleet day</small></div>
+        </dl>
+      </section>
+
+      <section class="charts" aria-label="Exposure charts">
+        <figure class="chart" aria-labelledby="status-title">
+          <figcaption><h2 id="status-title">Status distribution</h2><p class="chart-scope muted"></p></figcaption>
+          <svg id="status-chart" viewBox="0 0 480 24" role="group" aria-labelledby="status-title"></svg>
+          <ul id="status-legend" class="legend"></ul>
+          <output class="chart-tooltip" hidden></output>
+        </figure>
+        <figure class="chart" aria-labelledby="ecosystem-title">
+          <figcaption><h2 id="ecosystem-title">Ecosystem mix</h2><p class="chart-scope muted"></p></figcaption>
+          <div class="mix">
+            <ul id="ecosystem-legend" class="mix-legend"></ul>
+            <svg id="ecosystem-chart" viewBox="0 0 320 100" preserveAspectRatio="none" role="group" aria-labelledby="ecosystem-title"></svg>
+          </div>
+          <output class="chart-tooltip" hidden></output>
+        </figure>
+      </section>
+
+      <section class="register" aria-labelledby="register-title">
+        <div class="register-header">
+          <h2 id="register-title">Exposure register</h2>
+          <p class="muted" id="register-count" aria-live="polite"></p>
+        </div>
+        <div class="toolbar">
+          <div class="status-filters" role="group" aria-label="Exposure status">
+            <button type="button" data-status="all" aria-pressed="true">All statuses</button>
+            <button type="button" data-status="exploited" aria-pressed="false">Exploited</button>
+            <button type="button" data-status="overdue" aria-pressed="false">Overdue</button>
+            <button type="button" data-status="open" aria-pressed="false">Open</button>
+          </div>
+          <div class="toolbar-fields">
+            <label>Ecosystem
+              <select data-testid="exposures-ecosystem">
+                <option value="">All ecosystems</option>
+                <option value="plain">Plain</option>
+                <option value="wren">Wren</option>
+                <option value="heron">Heron</option>
+                <option value="crane">Crane</option>
+              </select>
+            </label>
+            <label>Search
+              <input id="search" type="search" placeholder="Advisory, package…" autocomplete="off">
+            </label>
+          </div>
+        </div>
+        <table aria-labelledby="register-title">
+          <thead><tr>
+            <th scope="col"><button type="button" data-sort="deployment_id">Deployment <span aria-hidden="true">↕</span></button></th>
+            <th scope="col"><button type="button" data-sort="advisory_id">Advisory <span aria-hidden="true">↕</span></button></th>
+            <th scope="col"><button type="button" data-sort="package">Package <span aria-hidden="true">↕</span></button></th>
+            <th scope="col">Version</th>
+            <th scope="col"><button type="button" data-sort="fix_by">Due day <span aria-hidden="true">↕</span></button></th>
+            <th scope="col"><button type="button" data-sort="state">Status <span aria-hidden="true">↕</span></button></th>
+          </tr></thead>
+          <tbody data-testid="exposures"></tbody>
+        </table>
+        <p class="empty muted" id="empty" hidden></p>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="detail-header">
+      <h2 id="detail-title">Exposure details</h2>
+      <form method="dialog"><button class="secondary" autofocus>Close</button></form>
+    </div>
+    <dl id="detail-fields"></dl>
+  </dialog>
+</body>
+</html>
