@@ -556,8 +556,10 @@ finally:
         )
         self.assertEqual(self.request("POST", "/_test/import", raw=process.stdout), (204, None))
         self.assertEqual(self.get("/summary")["day"], 8)
-        self.assertEqual(self.get("/summary?as_of=8")["day"], 8)
-        self.assert_error(self.request("GET", "/summary?as_of=7", "ops"), 422, "validation_failed")
+        self.assertEqual(self.get("/summary?as_of=0")["open_exposures"], 1)
+        self.assertEqual(self.get("/deployments/dep-a?as_of=0")["deployment"]["last_scan_day"], 0)
+        day_zero = self.get("/exposures?as_of=0")
+        self.assertEqual(day_zero["exposures"][0]["version"], "1.0.0")
         self.assertEqual(self.get("/exposures")["exposures"][0]["ecosystem"], "plain")
         entries = {entry[1]: (entry[-2], entry[-1]) for entry in json.loads(process.stdout)["payload"]["events"]}
         for path, role, key, body in (
@@ -573,6 +575,7 @@ finally:
         self.assertEqual(self.request("POST", "/_test/import", raw=upgraded), (204, None))
         self.assertEqual(self.post("/plans", "ops", plan, "plan"), entries["plan"])
         self.assertEqual(self.get("/summary")["day"], 9)
+        self.assertEqual(self.get("/exposures?as_of=0"), day_zero)
 
 
 if __name__ == "__main__":

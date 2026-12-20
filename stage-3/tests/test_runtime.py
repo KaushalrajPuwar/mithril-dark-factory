@@ -182,6 +182,52 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("/health", runbook)
         self.assertEqual(list(STAGE.rglob(".git")), [])
 
+    def test_c29_c31_legacy_floors_survive_stage_three_transfer_and_abrupt_restart(self):
+        release = {"day": 5, "package": "pkg", "version": "1.0.0"}
+        code = """
+import json, sys
+from exposure.service import Service
+service = Service(":memory:")
+for path, auth, key, body in json.load(sys.stdin):
+    status, _ = service.handle("POST", path, authorization=auth, key=key, raw=json.dumps(body).encode())
+    assert status in (201, 204)
+sys.stdout.buffer.write(service.handle("GET", "/_test/export")[1])
+service.close()
+"""
+
+        def legacy_export(stage, requests):
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", code], cwd=STAGE.parent / f"stage-{stage}",
+                input=json.dumps(requests).encode(), check=True, capture_output=True, timeout=10,
+            )
+            return json.loads(result.stdout)
+
+        stage_one = legacy_export(1, [
+            ("/_test/reset", None, None, initial_setup()),
+            ("/releases", credential("feed"), "legacy-release", release),
+        ])
+        stage_two = legacy_export(2, [("/_test/import", None, None, stage_one)])
+        self.start()
+        for stage, export, day_zero_status in ((1, stage_one, 200), (2, stage_two, 422)):
+            with self.subTest(stage=stage):
+                self.assertEqual(self.request("POST", "/_test/import", body=export)[0], 204)
+                self.assertEqual(self.request("POST", "/plans", "ops", {"day": 8, "slots": 0}, "new-plan")[0], 201)
+                status, transferred = self.request("GET", "/_test/export")
+                self.assertEqual(status, 200)
+                self.assertEqual(self.request("POST", "/_test/import", body=transferred)[0], 204)
+
+                process = self.process
+                self.stop()
+                self.assertEqual(process.returncode, -signal.SIGKILL)
+                self.start()
+
+                for path in ("/summary", "/deployments/dep-a", "/exposures"):
+                    self.assertEqual(self.request("GET", f"{path}?as_of=0", "ops")[0], day_zero_status)
+                    self.assertEqual(self.request("GET", f"{path}?as_of=5", "ops")[0], 200)
+                self.assertEqual(self.request("GET", "/summary", "ops")[1]["day"], 8)
+                self.assertEqual(self.request("POST", "/releases", "feed", release, "legacy-release"),
+                                 (201, {"release": release}))
+
     def test_c02_c32_c33_dashboard_bootstrap_and_asset_contract(self):
         self.start()
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)

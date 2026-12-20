@@ -20,7 +20,7 @@ curl -fsS -X POST -H 'Content-Type: application/json' --data-binary @export.json
 
 Store export files privately. The unauthenticated test endpoints can export tokens and replace state. The dashboard and API use only the local service at runtime.
 
-Stage 3 imports Stage 1 and Stage 2 exports and keeps their completed responses. After importing either older format, the earliest supported `as_of` day is the last accepted day in that export. A Stage 3 export preserves its available history.
+Stage 3 imports Stage 1 and Stage 2 exports and keeps their completed responses. A direct Stage 1 import supports `as_of` from day 0. A Stage 2 import supports `as_of` from the export's last accepted day, including exports from Stage 2 instances that imported Stage 1 data. A Stage 3 export preserves its available history.
 
 The SQLite database at `/app/data/exposure.sqlite3` survives stopping and restarting the same container. To retain it when replacing the container, mount a named volume with `-v exposure-stage-3-data:/app/data` at startup. To use a different host port, change the first port in `-p`. To change the container port, also change `PORT` and the last port in `-p`.
 

@@ -122,13 +122,14 @@ class Service:
     def __init__(self, database):
         self.lock = RLock()
         self.journal = Journal(database)
+        legacy_events, restrict_history = self.journal.boundary()
         self.state, self.completed = self._restore(
             self.journal.initial(), (json.loads(entry) for (entry,) in self.journal.entries()),
-            verify=False, legacy_events=self.journal.legacy_events(),
+            verify=False, legacy_events=legacy_events, restrict_history=restrict_history,
         )
 
     @staticmethod
-    def _restore(initial, events, *, verify, legacy_events, legacy_only=False):
+    def _restore(initial, events, *, verify, legacy_events, restrict_history, legacy_only=False):
         if verify and initial is not None:
             validate_reset(initial)
         state = State(initial)
@@ -182,7 +183,7 @@ class Service:
                 require(canonical(payload) == canonical(original_payload))
             if apply is not None:
                 state.accept(body["day"], apply)
-            if position == legacy_events:
+            if restrict_history and position == legacy_events:
                 state.history_floor = state.day
             completed[cache_key] = Completed(path, canonical(body), original_status, original_payload)
         return state, completed
@@ -260,15 +261,15 @@ class Service:
         return status, payload
 
     def _import(self, raw):
-        initial, events, format_name, legacy_events = unpack(read_json(raw))
+        initial, events, format_name, legacy_events, restrict_history = unpack(read_json(raw))
         try:
             state, completed = self._restore(
                 initial, events, verify=True, legacy_events=legacy_events,
-                legacy_only=format_name == LEGACY_FORMAT,
+                restrict_history=restrict_history, legacy_only=format_name == LEGACY_FORMAT,
             )
         except RequestError as error:
             raise RequestError(422, "validation_failed") from error
         with self.lock:
-            self.journal.replace(initial, events, legacy_events)
+            self.journal.replace(initial, events, legacy_events, restrict_history)
             self.state, self.completed = state, completed
         return 204, None
