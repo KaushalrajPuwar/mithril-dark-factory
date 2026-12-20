@@ -65,6 +65,13 @@ class ReleaseClasses:
         self.declarations = declarations
         self.boundaries = None
         self.identities = {}
+        self.neighbors = defaultdict(set)
+        self.extensions = {}
+        for package, releases in declarations.items():
+            for requirements in releases.values():
+                for item in requirements:
+                    self.neighbors[package].add(item.package)
+                    self.neighbors[item.package].add(package)
 
     def identity(self, package, version):
         key = package, version
@@ -98,6 +105,7 @@ class DeploymentOptions:
         self.release_classes = release_classes if release_classes is not None else ReleaseClasses(state.requirements)
         self.newer = {}
         self.reachable = {}
+        self.components = {}
         self.incoming = {}
         for source, declarations in self.declarations.items():
             for item in declarations.get(self.current[source], ()):
@@ -128,11 +136,13 @@ class DeploymentOptions:
                 if owner not in changes and not item.accepts(version):
                     yield owner, item
 
-    def eligible_targets(self, package, versions, paid, budget):
+    def eligible_targets(self, package, versions, paid, budget, time_left=None, compatible=None):
         seen = set()
-        for version in versions:
+        for index, version in enumerate(versions):
+            if time_left is not None and index % 8 == 0 and not time_left():
+                return
             cost = slot_key(self.deployment_id, package, version) not in paid
-            if cost <= budget and self.preconditions_reachable(package, version):
+            if cost <= budget and (compatible is None or compatible(version)) and self.preconditions_reachable(package, version):
                 equivalence = self.release_classes.identity(package, version), cost
                 if equivalence not in seen:
                     seen.add(equivalence)
@@ -157,7 +167,25 @@ class DeploymentOptions:
         first = bisect_left(available, item.introduced) if item.introduced is not None else 0
         return first != len(available) and item.accepts(available[first])
 
-    def repair_options(self, changes, violations, paid, budget, newest):
+    def repair_options(self, changes, violations, paid, budget, newest, time_left):
+        if len(violations) == 1:
+            source, item = violations[0]
+            target = item.package
+            if source in changes:
+                if target in changes or target not in self.current:
+                    return None, ()
+                versions = self.targets(target)
+                ordered = reversed(versions) if newest else versions
+                return target, self.eligible_targets(target, ordered, paid, budget, time_left, item.accepts)
+            versions = self.targets(source)
+            ordered = reversed(versions) if newest else versions
+
+            def accepts_target(version):
+                return all(rule.package != target or rule.accepts(changes[target])
+                           for rule in self.declarations[source].get(version, ()))
+
+            return source, self.eligible_targets(source, ordered, paid, budget, time_left, accepts_target)
+
         incoming = defaultdict(list)
         outgoing = defaultdict(set)
         for source, item in violations:
@@ -181,7 +209,7 @@ class DeploymentOptions:
             broken_targets = outgoing.get(package, ())
             declarations = self.declarations.get(package, {})
             ordered = reversed(versions) if newest else versions
-            for version, cost in self.eligible_targets(package, ordered, paid, budget):
+            for version, cost in self.eligible_targets(package, ordered, paid, budget, time_left):
                 if all(rule.accepts(version) for rule in constraints) and all(
                     rule.package not in broken_targets or rule.accepts(changes[rule.package])
                     for rule in declarations.get(version, ())
@@ -204,6 +232,43 @@ class DeploymentOptions:
         return self.bundle_for_targets(advisory.package, self.closing_targets(advisory), selected,
                                        paid, remaining, minimum=minimum)
 
+    def extension(self, package, targets, selected, paid, remaining, time_left=None):
+        """Reuse a completed extension result on identical installed dependency components."""
+        if package not in self.release_classes.neighbors:
+            return self.bundle_for_targets(package, targets, selected, paid, remaining, newest=True,
+                                           time_left=time_left)
+        if package not in self.components:
+            found = {package}
+            pending = [package]
+            while pending:
+                for peer in self.release_classes.neighbors[pending.pop()]:
+                    if peer in self.current and peer not in found:
+                        found.add(peer)
+                        pending.append(peer)
+            component = tuple((member, self.current[member]) for member in sorted(found))
+            for member in found:
+                self.components[member] = (found, component)
+        connected, component = self.components[package]
+        targets = tuple(targets)
+        if not targets:
+            return None
+        fixed = frozenset((name, version) for name, version in selected.items() if name in connected)
+        maximum = len(connected) - len(fixed)
+        if remaining >= maximum:
+            remaining = maximum
+            relevant = frozenset()
+        else:
+            relevant = frozenset(key for key in paid if key[0] in connected and key[0][0] != "plain")
+        key = component, package, frozenset(targets), fixed, relevant, remaining
+        cache = self.release_classes.extensions
+        if key in cache:
+            return cache[key]
+        bundle = self.bundle_for_targets(package, targets, selected, paid, remaining, newest=True,
+                                         time_left=time_left)
+        if time_left is None or time_left():
+            cache[key] = bundle
+        return bundle
+
     def bundle_for_targets(self, package, targets, selected, paid, remaining, *, minimum=False,
                            newest=False, time_left=None):
         if not self.declarations or (self.independent(package) and not selected):
@@ -213,31 +278,32 @@ class DeploymentOptions:
         changes = dict(selected)
         best = None
         initial_size = len(changes)
-
-        def visit(name, version, budget, cost):
-            nonlocal best
+        frontier = self.eligible_targets(package, targets, paid, remaining, time_left)
+        stack = [(package, iter(frontier), remaining)]
+        while stack:
             if time_left is not None and not time_left():
-                return True
+                break
+            name, pending, budget = stack[-1]
+            changes.pop(name, None)
             if best is not None and len(changes) - initial_size + 1 >= len(best):
-                return False
+                stack.pop()
+                continue
+            candidate = next(pending, None)
+            if candidate is None:
+                stack.pop()
+                continue
+            version, cost = candidate
             changes[name] = version
             budget -= cost
             violations = tuple(self.violations(changes))
             if not violations:
                 best = {key: value for key, value in changes.items() if key not in selected}
-                del changes[name]
-                return not minimum or len(best) == 1
-            next_name, options = self.repair_options(changes, violations, paid, budget, newest)
-            for target, extra in options:
-                if visit(next_name, target, budget, extra):
-                    del changes[name]
-                    return True
-            del changes[name]
-            return False
-
-        for version, cost in self.eligible_targets(package, targets, paid, remaining):
-            if visit(package, version, remaining, cost):
-                break
+                if not minimum or len(best) == 1:
+                    break
+                continue
+            next_name, options = self.repair_options(changes, violations, paid, budget, newest, time_left)
+            if next_name is not None:
+                stack.append((next_name, iter(options), budget))
         return best
 
 

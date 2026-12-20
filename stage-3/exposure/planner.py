@@ -1,9 +1,12 @@
 """Schedule feasible bundles by their effect on fleet risk and shared slot cost."""
 
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass
 from heapq import heappop, heappush
+from itertools import accumulate
 from math import exp
+from operator import xor
 from time import monotonic
 
 from .dependencies import DeploymentOptions, ReleaseClasses, slot_key
@@ -13,16 +16,35 @@ from .domain import Exposure, weight
 class PackageRisk:
     def __init__(self, advisory_rows, releases, yanked):
         self.advisories = tuple(advisory_rows)
-        self.affected = {}
+        self.affected = self.coverage(releases)
         self.scores = {}
         newest = next((version for version in reversed(releases) if version not in yanked), None)
         self.safe_latest = newest if newest is not None and not self.mask(newest) else None
 
     def mask(self, version):
-        if version not in self.affected:
-            self.affected[version] = sum(1 << index for index, advisory in enumerate(self.advisories)
-                                         if advisory.affects(version))
         return self.affected[version]
+
+    def coverage(self, versions):
+        """Build all release masks by sweeping the union of each advisory's ranges."""
+        deltas = [0] * (len(versions) + 1)
+        for index, advisory in enumerate(self.advisories):
+            starts_and_stops = []
+            for introduced, fixed in advisory.ranges:
+                start = 0 if introduced is None else bisect_left(versions, introduced)
+                stop = len(versions) if fixed is None else bisect_left(versions, fixed)
+                if start < stop:
+                    starts_and_stops.append((start, stop))
+            bit = 1 << index
+            merged_stop = -1
+            for start, stop in sorted(starts_and_stops):
+                if start > merged_stop:
+                    deltas[start] ^= bit
+                elif stop > merged_stop:
+                    deltas[merged_stop] ^= bit
+                if stop > merged_stop:
+                    deltas[stop] ^= bit
+                    merged_stop = stop
+        return dict(zip(versions, accumulate(deltas, xor)))
 
 
 class Forecast:
@@ -149,6 +171,7 @@ class Batch:
     slots: frozenset
     choices: list
     gain: int
+    independent: bool = False
     revision: int = 0
 
 
@@ -215,10 +238,12 @@ def buy_batches(batches, slots, paid, time_left):
         batch = batches[index]
         if revision != batch.revision:
             continue
-        valid = [(site, bundle, gain) for site, bundle, gain in batch.choices
-                 if not site.selected or (site.selected.keys().isdisjoint(bundle)
-                                          and (not site.options.declarations or
-                                               site.options.first_violation(site.selected | bundle) is None))]
+        valid = batch.choices if batch.independent else [
+            (site, bundle, gain) for site, bundle, gain in batch.choices
+            if not site.selected or (site.selected.keys().isdisjoint(bundle)
+                                     and (not site.options.declarations or
+                                          site.options.first_violation(site.selected | bundle) is None))
+        ]
         if len(valid) != len(batch.choices):
             batch.choices = valid
             batch.gain = sum(gain for _, _, gain in valid)
@@ -233,6 +258,35 @@ def buy_batches(batches, slots, paid, time_left):
         paid.update(extra)
         for affected in {other for key in extra for other in by_slot[key] if other != index}:
             push(affected)
+
+
+def advance_safe_versions(sites, slots, paid, collect_more, time_left):
+    """Use spare capacity for directly compatible releases with no known exposure."""
+    groups = defaultdict(list)
+    for site in sites:
+        if not collect_more():
+            break
+        local = site.options
+        for package, installed in local.current.items():
+            risk = site.packages.get(package)
+            if risk is None or package in site.selected:
+                continue
+            newest = risk.safe_latest
+            if newest is None or newest <= installed:
+                continue
+            bundle = {package: newest}
+            if local.first_violation(site.selected | bundle) is not None:
+                continue
+            immediately = site.clear_benefit(package)
+            # With no current exposure, prefer advancing installations of packages
+            # that have seen more advisories and have fallen further behind.
+            preventive = min(5, len(local.targets(package))) * len(risk.advisories) * site.deployment.criticality
+            gain = immediately or preventive
+            group = slot_key(local.deployment_id, package, newest)
+            groups[group].append((site, bundle, gain))
+    batches = [Batch(frozenset((key,)), choices, sum(gain for _, _, gain in choices))
+               for key, choices in groups.items()]
+    buy_batches(batches, slots, paid, time_left)
 
 
 def plan_upgrades(state, day, slots):
@@ -278,9 +332,21 @@ def plan_upgrades(state, day, slots):
     opportunities = [(site, package) for package in sorted(exposed_sites, key=lambda p: (-package_weight[p], p))
                      for site, _ in sorted(exposed_sites[package], key=lambda entry: -entry[1])]
 
+    connected = release_classes.neighbors
+    independent_groups = defaultdict(list)
+    ranked = []
+    for site, package in opportunities:
+        latest = package_risk[package].safe_latest
+        if package not in connected and latest is not None:
+            if latest > site.options.current[package]:
+                key = slot_key(site.deployment.deployment_id, package, latest)
+                independent_groups[key].append((site, {package: latest}, 1 + site.clear_benefit(package)))
+        else:
+            ranked.append((site, package))
+
     groups = defaultdict(dict)
     paid = set()
-    for site, package in opportunities:
+    for site, package in ranked:
         if not collect_more():
             break
         independent = site.options.independent(package)
@@ -306,8 +372,22 @@ def plan_upgrades(state, day, slots):
 
     batches = [Batch(keys, list(group.values()), sum(gain for _, _, gain in group.values()))
                for keys, group in groups.items()]
+    batches.extend(Batch(frozenset((key,)), choices, sum(gain for _, _, gain in choices), independent=True)
+                   for key, choices in independent_groups.items())
     buy_batches(batches, slots, paid, time_left)
 
+    quick_finish = started + .145
+
+    def quick_check():
+        return monotonic() < quick_finish
+
+    def spare_candidates():
+        return monotonic() < started + .185
+
+    def spare_purchases():
+        return monotonic() < started + .215
+
+    tried_safe = False
     # An unsuccessful extension stays impossible. Combining a later feasible
     # extension with the intervening moves of that deployment would have fit
     # the earlier budget and met the same dependency constraints.
@@ -318,8 +398,17 @@ def plan_upgrades(state, day, slots):
         if package in site.selected:
             continue
         deployment_id = site.deployment.deployment_id
-        bundle = site.options.bundle_for_targets(package, site.extension_targets(package), site.selected, paid,
-                                                remaining, newest=True)
+        bundle = site.options.extension(package, site.extension_targets(package), site.selected, paid, remaining,
+                                        time_left=None if tried_safe else quick_check)
+        if not quick_check() and not tried_safe:
+            advance_safe_versions(sites, slots, paid, spare_candidates, spare_purchases)
+            tried_safe = True
+            remaining = slots - len(paid)
+            if not remaining:
+                break
+            if package in site.selected:
+                continue
+            bundle = site.options.extension(package, site.extension_targets(package), site.selected, paid, remaining)
         if bundle:
             site.selected.update(bundle)
             paid.update(slot_key(deployment_id, name, version) for name, version in bundle.items())
