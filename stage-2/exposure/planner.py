@@ -1,19 +1,19 @@
-"""Choose feasible Stage 1 upgrades by their combined effect on fleet risk."""
+"""Choose feasible upgrades by their combined effect on fleet risk."""
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from itertools import accumulate
 from math import exp
 from operator import and_, xor
 from time import monotonic
 
-from .contract import version_text
 from .domain import Exposure
 
 
 class PackageOptions:
     """Advisory membership at every released version of a package."""
 
-    def __init__(self, versions, advisories):
+    def __init__(self, versions, advisories, yanked):
         self.versions = versions
         self.advisories = tuple(advisories)
         self.indices = {version: i for i, version in enumerate(versions)}
@@ -38,10 +38,11 @@ class PackageOptions:
                     end = stop
 
         self.affected = list(accumulate(changes[:-1], xor))
-        self.common_after = list(accumulate(reversed(self.affected), and_))[::-1]
+        self.targets = [index for index, version in enumerate(versions) if version not in yanked]
+        self.common_after = list(accumulate((self.affected[i] for i in reversed(self.targets)), and_))[::-1]
         newest_by_mask = {}
-        for index, mask in enumerate(self.affected):
-            newest_by_mask[mask] = index
+        for index in self.targets:
+            newest_by_mask[self.affected[index]] = index
         self.distinct_targets = sorted(newest_by_mask.values(), reverse=True)
         self.target_positions = {target: i for i, target in enumerate(self.distinct_targets)}
         self.latest_closer = {}
@@ -50,14 +51,15 @@ class PackageOptions:
         """Find the newest upgrade that closes any currently open exposure."""
         if current not in self.latest_closer:
             open_mask = self.affected[current]
-            lo, hi = current + 1, len(self.versions)
+            first = bisect_right(self.targets, current)
+            lo, hi = first, len(self.targets)
             while lo < hi:
                 mid = (lo + hi) // 2
                 if open_mask & ~self.common_after[mid]:
                     lo = mid + 1
                 else:
                     hi = mid
-            self.latest_closer[current] = lo - 1 if lo > current + 1 else None
+            self.latest_closer[current] = self.targets[lo - 1] if lo > first else None
         return self.latest_closer[current]
 
 
@@ -144,34 +146,45 @@ def best_target(options, current, fallback, deployment, forecast, cutoff):
     return best_score if best_score is not None else 0, best
 
 
-def plan_upgrades(state, day, slots):
-    if not slots:
-        return []
-    cutoff = monotonic() + 0.350
-    weekday = day % 7
+def slot_key(deployment_id, package, target):
+    return package, deployment_id if package[0] == "plain" else target
+
+
+def feasible_pairs(state, day):
     packages = {}
-    feasible = []
     for deployment in state.deployments.values():
-        if weekday not in deployment.windows or not deployment.exposures:
+        if not deployment.exposures or not deployment.eligible(day):
             continue
         for package, version in deployment.packages.items():
             advisories = state.advisories_by_package.get(package)
             if not advisories:
                 continue
             if package not in packages:
-                packages[package] = PackageOptions(state.releases[package], advisories.values())
+                packages[package] = PackageOptions(
+                    state.releases[package], advisories.values(), state.yanked.get(package, ()),
+                )
             options = packages[package]
-            current = options.indices[version]
+            current = options.indices[version.identity]
             target = options.closing_target(current)
             if target is not None:
-                feasible.append((deployment, package, options, current, target))
+                yield deployment, package, options, current, target
 
+
+def plan_upgrades(state, day, slots):
+    if not slots:
+        return []
+    cutoff = monotonic() + 0.350
+    weekday = day % 7
+    feasible = list(feasible_pairs(state, day))
     backlog = (len(feasible) + slots - 1) // slots
     forecast = RiskForecast(day, backlog)
     wait_by_deployment = {}
-    upgrades = []
-    for deployment, package, options, current, target in feasible:
+    groups = defaultdict(list)
+    scores = defaultdict(int)
+    alternatives = []
+    for deployment, package, options, current, fallback in feasible:
         priority = 0
+        target = fallback
         if monotonic() < cutoff and (backlog > 1 or options.affected[target]):
             priority, target = best_target(options, current, target, deployment, forecast, cutoff)
             if deployment.deployment_id not in wait_by_deployment:
@@ -179,8 +192,54 @@ def plan_upgrades(state, day, slots):
                 # A rare maintenance day matters most when capacity could otherwise catch up.
                 wait_by_deployment[deployment.deployment_id] = 1000 + 1000 * (gap - 1) // (gap + backlog)
             priority *= deployment.criticality * wait_by_deployment[deployment.deployment_id]
-        upgrades.append((-priority, deployment.deployment_id, package, options.versions[target]))
-    return [
-        {"deployment_id": deployment_id, "package": package, "version": version_text(version)}
-        for _, deployment_id, package, version in sorted(upgrades)[:slots]
-    ]
+        deployment_id = deployment.deployment_id
+        version = options.versions[target]
+        group = slot_key(deployment_id, package, version)
+        groups[group].append((deployment_id, package, version))
+        scores[group] += priority
+        if target != fallback:
+            alternatives.append((deployment_id, package, options.versions[fallback]))
+
+    upgrades = []
+    selected = set()
+    paid = set()
+
+    def add(deployment_id, package, version):
+        pair = deployment_id, package
+        group = slot_key(deployment_id, package, version)
+        if pair in selected or (len(paid) == slots and group not in paid):
+            return
+        paid.add(group)
+        selected.add(pair)
+        ecosystem, name = package
+        upgrades.append({
+            "deployment_id": deployment_id, "ecosystem": ecosystem, "package": name,
+            "version": state.release_text[package][version],
+        })
+
+    for group in sorted(groups, key=scores.__getitem__, reverse=True):
+        if len(paid) == slots:
+            break
+        for upgrade in groups[group]:
+            add(*upgrade)
+    for upgrade in alternatives:
+        add(*upgrade)
+
+    # Extend already paid groups to installations that picked a different target.
+    paid_targets = defaultdict(list)
+    for package, version in paid:
+        if package[0] != "plain":
+            paid_targets[package].append(version)
+    for versions in paid_targets.values():
+        versions.sort(reverse=True)
+    for deployment, package, options, current, _ in feasible:
+        if (deployment.deployment_id, package) in selected:
+            continue
+        for version in paid_targets.get(package, ()):
+            target = options.indices[version]
+            if target <= current or monotonic() >= cutoff:
+                break
+            if options.affected[current] & ~options.affected[target]:
+                add(deployment.deployment_id, package, version)
+                break
+    return upgrades

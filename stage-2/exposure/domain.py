@@ -4,7 +4,14 @@ from bisect import bisect_left, insort
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 
-from .contract import conflict, missing, version_number, version_text
+from .contract import conflict, missing
+from .versions import package_key, parse_version
+
+
+@dataclass(frozen=True, slots=True)
+class InstalledVersion:
+    identity: tuple
+    text: str
 
 
 @dataclass(slots=True)
@@ -16,6 +23,10 @@ class Deployment:
     packages: dict = field(default_factory=dict)
     exposures: dict = field(default_factory=dict)
     last_scan_day: int | None = None
+    freezes: tuple = ()
+
+    def eligible(self, day):
+        return day % 7 in self.windows and not any(start <= day <= end for start, end in self.freezes)
 
     def record(self):
         return {
@@ -24,8 +35,8 @@ class Deployment:
             "criticality": self.criticality,
             "windows": list(self.windows),
             "packages": [
-                {"package": package, "version": version_text(version)}
-                for package, version in sorted(self.packages.items())
+                {"ecosystem": ecosystem, "package": package, "version": version.text}
+                for (ecosystem, package), version in sorted(self.packages.items())
             ],
             "last_scan_day": self.last_scan_day,
         }
@@ -34,8 +45,9 @@ class Deployment:
 @dataclass(slots=True)
 class Advisory:
     advisory_id: str
-    package: str
+    package: tuple[str, str]
     ranges: tuple
+    wire_bounds: tuple
     severity: int
     likelihood: int
     published_day: int
@@ -43,11 +55,15 @@ class Advisory:
 
     @classmethod
     def from_body(cls, body):
+        package = package_key(body)
+        wire_bounds = tuple((entry["introduced"], entry["fixed"]) for entry in body["ranges"])
         bounds = tuple(
-            tuple(version_number(entry[key]) if entry[key] is not None else None for key in ("introduced", "fixed"))
-            for entry in body["ranges"]
+            tuple(parse_version(package[0], text) if text is not None else None for text in interval)
+            for interval in wire_bounds
         )
-        return cls(body["advisory_id"], body["package"], bounds, body["severity"], body["likelihood"], body["day"])
+        return cls(
+            body["advisory_id"], package, bounds, wire_bounds, body["severity"], body["likelihood"], body["day"],
+        )
 
     def affects(self, version):
         return any(
@@ -56,15 +72,12 @@ class Advisory:
         )
 
     def record(self):
-        ranges = [
-            {"introduced": version_text(start) if start is not None else None,
-             "fixed": version_text(stop) if stop is not None else None}
-            for start, stop in self.ranges
-        ]
+        ecosystem, package = self.package
         return {
             "advisory_id": self.advisory_id,
-            "package": self.package,
-            "ranges": ranges,
+            "ecosystem": ecosystem,
+            "package": package,
+            "ranges": [{"introduced": start, "fixed": stop} for start, stop in self.wire_bounds],
             "severity": self.severity,
             "likelihood": self.likelihood,
             "published_day": self.published_day,
@@ -97,7 +110,8 @@ class State:
         self.advisories_by_package = defaultdict(dict)
         self.installed_by_package = defaultdict(set)
         self.releases = {}
-        self.release_versions = defaultdict(set)
+        self.release_text = defaultdict(dict)
+        self.yanked = defaultdict(set)
         self.plans = {}
         self.tokens = {}
         self.callers = {}
@@ -136,16 +150,31 @@ class State:
         return item
 
     def release(self, _identifier, body):
-        package = body["package"]
-        version = version_number(body["version"])
-        if version in self.release_versions.get(package, ()):
+        package = package_key(body)
+        text = body["version"]
+        version = parse_version(package[0], text)
+        if version in self.release_text.get(package, ()):
             conflict("already_released")
 
         def apply():
-            self.release_versions[package].add(version)
+            self.release_text[package][version] = text
             insort(self.releases.setdefault(package, []), version)
 
-        return 201, {"release": body}, apply
+        return 201, {"release": dict(body, ecosystem=package[0])}, apply
+
+    def yank(self, _identifier, body):
+        package = package_key(body)
+        version = parse_version(package[0], body["version"])
+        text = self.release_text.get(package, {}).get(version)
+        if text is None:
+            conflict("unknown_release")
+        if version in self.yanked.get(package, ()):
+            conflict("already_yanked")
+
+        def apply():
+            self.yanked[package].add(version)
+
+        return 200, {"yank": dict(body, ecosystem=package[0], version=text)}, apply
 
     def publish(self, _identifier, body):
         item = Advisory.from_body(body)
@@ -158,7 +187,7 @@ class State:
             self.advisories_by_package[item.package][identifier] = item
             for deployment_id in self.installed_by_package.get(item.package, ()):
                 deployment = self.deployments[deployment_id]
-                if item.affects(deployment.packages[item.package]):
+                if item.affects(deployment.packages[item.package].identity):
                     deployment.exposures[identifier] = Exposure.open(item.published_day, item.severity)
 
         return 201, {"advisory": item.record()}, apply
@@ -175,10 +204,14 @@ class State:
         return 200, {"advisory": updated.record()}, apply
 
     def scan(self, deployment, body):
-        packages = {item["package"]: version_number(item["version"]) for item in body["packages"]}
-        for name, version in packages.items():
-            if version not in self.release_versions.get(name, ()):
+        packages = {}
+        for item in body["packages"]:
+            package = package_key(item)
+            text = item["version"]
+            version = parse_version(package[0], text)
+            if version not in self.release_text.get(package, ()):
                 conflict("unknown_release")
+            packages[package] = InstalledVersion(version, text)
         day = body["day"]
         updated = replace(deployment, packages=packages, last_scan_day=day)
 
@@ -190,17 +223,32 @@ class State:
                     updated.exposures.pop(identifier, None)
             for name, version in packages.items():
                 previous = deployment.packages.get(name)
-                if version == previous:
+                if previous is not None and version.identity == previous.identity:
                     continue
                 if previous is None:
                     self.installed_by_package[name].add(deployment.deployment_id)
                 for identifier, item in self.advisories_by_package.get(name, {}).items():
-                    if not item.affects(version):
+                    if not item.affects(version.identity):
                         updated.exposures.pop(identifier, None)
                     elif identifier not in updated.exposures:
                         updated.exposures[identifier] = Exposure.open(day, item.severity)
 
         return 200, {"deployment": updated.record()}, apply
+
+    def freeze(self, team, body):
+        deployment = self.deployment(body["deployment_id"], team)
+        intervals = []
+        for start, end in sorted((*deployment.freezes, (body["from"], body["until"]))):
+            if intervals and start <= intervals[-1][1] + 1:
+                intervals[-1] = intervals[-1][0], max(intervals[-1][1], end)
+            else:
+                intervals.append((start, end))
+        updated = replace(deployment, freezes=tuple(intervals))
+
+        def apply():
+            self.deployments[deployment.deployment_id] = updated
+
+        return 201, {"freeze": body}, apply
 
     def change(self, deployment, body):
         updated = replace(
@@ -244,7 +292,7 @@ class State:
         self.day = day
         self.cached_summary = None
 
-    def exposures(self, team, deployment_id, limit, after):
+    def exposures(self, team, deployment_id, limit, after, ecosystem):
         result = []
         if deployment_id is None:
             start = bisect_left(self.deployment_ids, after[0])
@@ -258,15 +306,18 @@ class State:
             for advisory_id in sorted(deployment.exposures):
                 if (identifier, advisory_id) <= after:
                     continue
+                advisory = self.advisories[advisory_id]
+                if ecosystem is not None and advisory.package[0] != ecosystem:
+                    continue
                 if len(result) == limit:
                     return {"exposures": result, "has_more": True}
                 exposure = deployment.exposures[advisory_id]
-                advisory = self.advisories[advisory_id]
                 result.append({
                     "deployment_id": identifier,
                     "advisory_id": advisory_id,
-                    "package": advisory.package,
-                    "version": version_text(deployment.packages[advisory.package]),
+                    "ecosystem": advisory.package[0],
+                    "package": advisory.package[1],
+                    "version": deployment.packages[advisory.package].text,
                     "opened_day": exposure.opened_day,
                     "fix_by": exposure.fix_by,
                     "exploited": advisory.exploited_day is not None,

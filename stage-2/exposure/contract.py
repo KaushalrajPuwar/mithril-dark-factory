@@ -3,13 +3,13 @@
 import json
 import re
 from dataclasses import dataclass
-from functools import lru_cache
 from urllib.parse import parse_qsl, unquote
+
+from .versions import ECOSYSTEMS, package_key, version_key
 
 
 ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 PACKAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 
 MESSAGES = {
     "validation_failed": "The request is invalid.",
@@ -23,6 +23,7 @@ MESSAGES = {
     "already_exists": "That advisory already exists.",
     "already_exploited": "That advisory has already been flagged.",
     "unknown_release": "The scan refers to an unreleased package version.",
+    "already_yanked": "That package version has already been yanked.",
     "already_planned": "A plan already exists for that day.",
     "internal_error": "The service could not complete the request.",
 }
@@ -104,16 +105,16 @@ def windows(value):
     require(len(set(value)) == len(value))
 
 
-@lru_cache(maxsize=8192)
-def version_number(value):
-    major, minor, patch = value.split(".")
-    return int(major), int(minor), int(patch)
+def validate_package(record):
+    ecosystem, package = package_key(record)
+    require(ecosystem in ECOSYSTEMS and matches(package, PACKAGE))
+    return ecosystem, package
 
 
-@lru_cache(maxsize=8192)
-def version_text(value):
-    major, minor, patch = value
-    return f"{major}.{minor}.{patch}"
+def validate_version(ecosystem, value):
+    identity = version_key(ecosystem, value)
+    require(identity is not None)
+    return identity
 
 
 def validate_reset(body):
@@ -145,23 +146,24 @@ def validate_reset(body):
 
 
 def validate_release(body):
-    fields(body, ("day", "package", "version"))
-    require(matches(body["package"], PACKAGE) and matches(body["version"], VERSION))
+    fields(body, ("day", "package", "version"), ("ecosystem",))
+    ecosystem, _ = validate_package(body)
+    validate_version(ecosystem, body["version"])
 
 
 def validate_advisory(body):
-    fields(body, ("day", "advisory_id", "package", "ranges", "severity", "likelihood"))
-    require(matches(body["advisory_id"], ID) and matches(body["package"], PACKAGE))
+    fields(body, ("day", "advisory_id", "package", "ranges", "severity", "likelihood"), ("ecosystem",))
+    require(matches(body["advisory_id"], ID))
+    ecosystem, _ = validate_package(body)
     integer(body["severity"], 0, 100)
     integer(body["likelihood"], 0, 1000)
     ranges = body["ranges"]
     require(type(ranges) is list and 1 <= len(ranges) <= 10)
     for bounds in ranges:
         fields(bounds, ("introduced", "fixed"))
-        start, stop = bounds["introduced"], bounds["fixed"]
-        require(start is None or matches(start, VERSION))
-        require(stop is None or matches(stop, VERSION))
-        require(start is None or stop is None or version_number(start) < version_number(stop))
+        start = None if bounds["introduced"] is None else validate_version(ecosystem, bounds["introduced"])
+        stop = None if bounds["fixed"] is None else validate_version(ecosystem, bounds["fixed"])
+        require(start is None or stop is None or start < stop)
 
 
 def validate_exploited(body):
@@ -173,11 +175,11 @@ def validate_scan(body):
     require(type(body["packages"]) is list)
     packages = set()
     for entry in body["packages"]:
-        fields(entry, ("package", "version"))
-        name = entry["package"]
-        require(matches(name, PACKAGE) and name not in packages)
-        require(matches(entry["version"], VERSION))
-        packages.add(name)
+        fields(entry, ("package", "version"), ("ecosystem",))
+        package = validate_package(entry)
+        require(package not in packages)
+        validate_version(package[0], entry["version"])
+        packages.add(package)
 
 
 def validate_change(body):
@@ -204,6 +206,14 @@ def validate_plan(body):
     integer(body["slots"], 0, 1000)
 
 
+def validate_freeze(body):
+    fields(body, ("day", "deployment_id", "from", "until"))
+    require(matches(body["deployment_id"], ID))
+    integer(body["day"], 0)
+    integer(body["from"], body["day"])
+    integer(body["until"], body["from"])
+
+
 @dataclass(frozen=True, slots=True)
 class Route:
     operation: str
@@ -214,6 +224,8 @@ class Route:
 
 ROUTES = {
     ("POST", "/releases"): Route("release", ("feed",), validate=validate_release),
+    ("POST", "/yanks"): Route("yank", ("feed",), validate=validate_release),
+    ("POST", "/freezes"): Route("freeze", ("ops", "team"), validate=validate_freeze),
     ("POST", "/advisories"): Route("advisory", ("feed",), validate=validate_advisory),
     ("POST", "/tokens"): Route("rotate", ("ops",), validate=validate_rotation),
     ("POST", "/plans"): Route("plan", ("ops",), validate=validate_plan),
@@ -254,7 +266,9 @@ def exposure_query(query, visible):
     deployment_id = values.get("deployment_id")
     if deployment_id is not None:
         visible(deployment_id)
-    require(len(values) == len(pairs) and values.keys() <= {"deployment_id", "limit", "after"})
+    require(len(values) == len(pairs) and values.keys() <= {"deployment_id", "limit", "after", "ecosystem"})
+    ecosystem = values.get("ecosystem")
+    require(ecosystem is None or ecosystem in ECOSYSTEMS)
     raw_limit = values.get("limit", "100")
     require(re.fullmatch(r"[0-9]+", raw_limit) is not None)
     digits = raw_limit.lstrip("0")
@@ -263,4 +277,4 @@ def exposure_query(query, visible):
     integer(limit, 1, 500)
     after = tuple(values["after"].split("/")) if "after" in values else ("", "")
     require("after" not in values or len(after) == 2 and all(matches(part, ID) for part in after))
-    return deployment_id, limit, after
+    return deployment_id, limit, after, ecosystem

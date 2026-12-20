@@ -1,6 +1,8 @@
 import hashlib
 import itertools
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,7 +65,7 @@ class ContractTests(unittest.TestCase):
 
     def release(self, version="1.0.0", *, package="pkg", day=0):
         body = {"day": day, "package": package, "version": version}
-        self.assertEqual(self.post("/releases", "feed", body), (201, {"release": body}))
+        self.assertEqual(self.post("/releases", "feed", body), (201, {"release": dict(body, ecosystem="plain")}))
 
     def publish(self, identifier="ADV", *, package="pkg", severity=90, day=0, ranges=None):
         body = {
@@ -90,10 +92,10 @@ class ContractTests(unittest.TestCase):
         self.scan("2.0.0")
         self.assertEqual(self.get("/exposures"), {"exposures": [], "has_more": False})
         self.assertEqual(self.get("/deployments/dep-a")["deployment"]["packages"], [
-            {"package": "pkg", "version": "2.0.0"},
+            {"ecosystem": "plain", "package": "pkg", "version": "2.0.0"},
         ])
 
-    def test_c02_plan_uses_windows_and_released_newer_versions_once(self):
+    def test_c25_plan_uses_windows_and_released_newer_versions_once(self):
         self.release("0.0.1")
         self.release("1.0.0")
         self.release("2.0.0")
@@ -103,10 +105,12 @@ class ContractTests(unittest.TestCase):
         self.publish("DUP")
         self.publish("OTHER", package="other")
         self.assertEqual(self.post("/plans", "ops", {"day": 8, "slots": 20}), (201, {"plan": {
-            "day": 8, "slots": 20, "upgrades": [{"deployment_id": "dep-a", "package": "pkg", "version": "2.0.0"}],
+            "day": 8, "slots": 20, "upgrades": [
+                {"deployment_id": "dep-a", "ecosystem": "plain", "package": "pkg", "version": "2.0.0"},
+            ],
         }}))
 
-    def test_c03_plan_fills_slots_without_changing_installed_versions(self):
+    def test_c25_c26_plan_fills_slots_without_changing_installed_versions(self):
         self.release()
         self.release("2.0.0")
         self.scan()
@@ -118,7 +122,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual({item["deployment_id"] for item in body["plan"]["upgrades"]}, {"dep-a", "dep-b"})
         self.assertEqual(self.get("/exposures"), before)
 
-    def test_c04_continuity_and_reopening(self):
+    def test_c01_continuity_and_reopening(self):
         self.release()
         self.release("1.1.0")
         self.release("2.0.0")
@@ -134,7 +138,7 @@ class ContractTests(unittest.TestCase):
         row, = self.get("/exposures")["exposures"]
         self.assertEqual((row["opened_day"], row["fix_by"]), (6, 13))
 
-    def test_c08_nonnegative_exact_days_and_successful_watermark(self):
+    def test_c05_nonnegative_exact_days_and_successful_watermark(self):
         self.release()
         self.assert_error(self.post("/releases", "feed", {"day": -1, "package": "pkg", "version": "2.0.0"}), 422, "validation_failed")
         huge_day = 10 ** 60
@@ -144,7 +148,7 @@ class ContractTests(unittest.TestCase):
         self.assert_error(self.post("/plans", "ops", {"day": huge_day - 1, "slots": 0}), 409, "stale_time")
         self.assertEqual(self.get("/summary")["day"], huge_day)
 
-    def test_c09_version_grammar_and_numeric_order(self):
+    def test_c14_version_grammar_and_numeric_order(self):
         for value in ["01.0.0", "1.0.0\n", "1.0", "1.0.0.0", "١.0.0", "1000000000.1.0", "1.0.0-rc", None]:
             with self.subTest(value=value):
                 self.assert_error(self.post("/releases", "feed", {"day": 0, "package": "pkg", "version": value}), 422, "validation_failed")
@@ -155,7 +159,7 @@ class ContractTests(unittest.TestCase):
                              {"introduced": "999999999.0.0", "fixed": None}])
         self.assertEqual(self.post("/plans", "ops", {"day": 0, "slots": 1})[1]["plan"]["upgrades"][0]["version"], "1.10.0")
 
-    def test_c10_range_union_and_nullable_endpoints(self):
+    def test_c06_range_union_and_nullable_endpoints(self):
         for value in ("1.0.0", "2.0.0", "3.0.0"):
             self.release(value)
         self.publish(ranges=[{"introduced": "1.0.0", "fixed": "2.0.0"},
@@ -167,7 +171,7 @@ class ContractTests(unittest.TestCase):
         for bounds in ({"fixed": None}, {"introduced": None}, {"introduced": "2.0.0", "fixed": "2.0.0"}):
             self.assert_error(self.post("/advisories", "feed", dict(base, ranges=[bounds])), 422, "validation_failed")
 
-    def test_c11_ascii_names_and_case_sensitive_identifiers(self):
+    def test_c06_ascii_names_and_case_sensitive_identifiers(self):
         for value in ("A", "pkg_", "pkg\n", "-pkg", "é", "p" * 65):
             self.assert_error(self.post("/releases", "feed", {"day": 0, "package": value, "version": "1.0.0"}), 422, "validation_failed")
         self.release()
@@ -176,7 +180,7 @@ class ContractTests(unittest.TestCase):
             self.publish(identifier)
         self.assertEqual([row["advisory_id"] for row in self.get("/exposures")["exposures"]], ["A-_.:", "Z", "z"])
 
-    def test_c12_strict_json_and_nested_schema(self):
+    def test_c07_strict_json_and_nested_schema(self):
         for raw in (b"{", b"null", b"[]", b'{"day":0,"slots":0,"slots":0}', b'{"day":NaN,"slots":0}', b"\xff"):
             self.assert_error(self.request("POST", "/plans", "ops", key="json", raw=raw), 422, "validation_failed")
         for body in ({"day": True, "slots": 0}, {"day": 0, "slots": 1.0}, {"day": 0, "slots": None},
@@ -186,7 +190,7 @@ class ContractTests(unittest.TestCase):
             {"package": "pkg", "version": "1.0.0", "extra": True},
         ]}), 422, "validation_failed")
 
-    def test_c13_error_precedence(self):
+    def test_c08_error_precedence(self):
         path = "/deployments/missing/scans"
         for role, status, code in ((None, 401, "unauthenticated"), ("team-a", 403, "forbidden"), ("scanner", 404, "not_found")):
             self.assert_error(self.request("POST", path, role, raw=b"?"), status, code)
@@ -198,7 +202,7 @@ class ContractTests(unittest.TestCase):
         self.assert_error(self.post(path, "scanner", dict(old, day=2), "A"), 409, "idempotency_key_reuse")
         self.assert_error(self.post(path, "scanner", dict(old, day=4), "B"), 409, "unknown_release")
 
-    def test_c14_reset_replaces_all_and_invalid_reset_is_atomic(self):
+    def test_c09_reset_replaces_all_and_invalid_reset_is_atomic(self):
         self.post("/plans", "ops", {"day": 5, "slots": 0}, "R")
         invalid = initial_setup()
         invalid["deployments"][0]["windows"] = [0, 0]
@@ -214,7 +218,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.get("/summary")["day"], 0)
         self.assertEqual(self.post("/plans", "ops", {"day": 0, "slots": 0}, "R")[0], 201)
 
-    def test_c15_role_matrix_and_team_scope(self):
+    def test_c10_role_matrix_and_team_scope(self):
         self.publish()
         for path in ("/summary", "/advisories/ADV", "/deployments/dep-a", "/exposures"):
             self.assert_error(self.request("GET", path), 401, "unauthenticated")
@@ -225,7 +229,7 @@ class ContractTests(unittest.TestCase):
         self.assert_error(self.request("GET", "/deployments/dep-b", "team-a"), 404, "not_found")
         self.assertEqual(self.get("/deployments/dep-a", "team-a")["deployment"]["team_id"], "team-a")
 
-    def test_c16_token_rotation(self):
+    def test_c11_token_rotation(self):
         replacement = fixture_token("feed-renewed")
         self.assertEqual(self.post("/tokens", "ops", {"day": 4, "token": replacement, "role": "feed"}),
                          (200, {"token": {"day": 4, "role": "feed"}}))
@@ -239,20 +243,20 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.post("/tokens", "ops", {"day": 4, "token": fixture_token("team-renewed"), "team_id": "team-a"}),
                          (200, {"token": {"day": 4, "team_id": "team-a"}}))
 
-    def test_c17_release_wire_shape_and_duplicates(self):
+    def test_c13_c18_release_wire_shape_and_duplicates(self):
         self.release()
         self.assert_error(self.post("/releases", "feed", {"day": 0, "package": "pkg", "version": "1.0.0"}), 409, "already_released")
 
-    def test_c18_advisory_wire_shape_and_validation(self):
+    def test_c19_advisory_wire_shape_and_validation(self):
         advisory = self.publish(severity=0)
-        self.assertEqual(advisory, {"advisory_id": "ADV", "package": "pkg", "ranges": [{"introduced": None, "fixed": "2.0.0"}],
+        self.assertEqual(advisory, {"advisory_id": "ADV", "ecosystem": "plain", "package": "pkg", "ranges": [{"introduced": None, "fixed": "2.0.0"}],
                                     "severity": 0, "likelihood": 120, "published_day": 0, "exploited_day": None})
         body = {"day": 0, "advisory_id": "ADV", "package": "pkg", "ranges": advisory["ranges"], "severity": 100, "likelihood": 1000}
         self.assert_error(self.post("/advisories", "feed", body), 409, "already_exists")
         for updates in ({"severity": True}, {"severity": 101}, {"likelihood": 1001}, {"ranges": []}, {"ranges": advisory["ranges"] * 11}):
             self.assert_error(self.post("/advisories", "feed", dict(body, **updates)), 422, "validation_failed")
 
-    def test_c19_advisory_exploitation_and_read(self):
+    def test_c20_advisory_exploitation_and_read(self):
         self.publish(day=4)
         path = "/advisories/ADV/exploited"
         status, body = self.post(path, "feed", {"day": 5})
@@ -262,7 +266,7 @@ class ContractTests(unittest.TestCase):
         self.assert_error(self.post(path, "feed", {"day": 5}), 409, "already_exploited")
         self.assert_error(self.post("/advisories/missing/exploited", "feed", {"day": 5}), 404, "not_found")
 
-    def test_c20_duplicate_unknown_and_empty_scan(self):
+    def test_c21_duplicate_unknown_and_empty_scan(self):
         self.release()
         self.scan()
         path = "/deployments/dep-a/scans"
@@ -271,7 +275,7 @@ class ContractTests(unittest.TestCase):
         self.assert_error(self.post(path, "scanner", {"day": 2, "packages": [dict(package, version="2.0.0")]}), 409, "unknown_release")
         self.assertEqual(self.scan(None, day=3)["packages"], [])
 
-    def test_c21_deployment_wire_shape_and_package_order(self):
+    def test_c22_deployment_wire_shape_and_package_order(self):
         self.assertEqual(self.get("/deployments/dep-a")["deployment"], {
             "deployment_id": "dep-a", "team_id": "team-a", "criticality": 3,
             "windows": [1, 0], "packages": [], "last_scan_day": None,
@@ -282,7 +286,7 @@ class ContractTests(unittest.TestCase):
         status, body = self.post("/deployments/dep-a/scans", "scanner", {"day": 9, "packages": packages})
         self.assertEqual(status, 200)
         self.assertEqual(body, self.get("/deployments/dep-a", "team-a"))
-        self.assertEqual(body["deployment"]["packages"], packages[::-1])
+        self.assertEqual(body["deployment"]["packages"], [dict(item, ecosystem="plain") for item in reversed(packages)])
         self.assertEqual(body["deployment"]["last_scan_day"], 9)
 
     def test_c22_deployment_changes_affect_weight_and_plan(self):
@@ -307,7 +311,7 @@ class ContractTests(unittest.TestCase):
         self.post("/advisories/90/exploited", "feed", {"day": 8})
         items = {int(row["advisory_id"]): row for row in self.get("/exposures")["exposures"]}
         self.assertEqual([items[s]["fix_by"] for s in (0, 39, 40, 69, 70, 89, 90, 100)], [181, 181, 91, 91, 31, 31, 8, 8])
-        self.assertEqual(items[90], {"deployment_id": "dep-a", "advisory_id": "90", "package": "pkg", "version": "1.0.0",
+        self.assertEqual(items[90], {"deployment_id": "dep-a", "advisory_id": "90", "ecosystem": "plain", "package": "pkg", "version": "1.0.0",
                                      "opened_day": 1, "fix_by": 8, "exploited": True, "overdue": False})
         self.post("/plans", "ops", {"day": 9, "slots": 0})
         self.assertTrue(next(row for row in self.get("/exposures")["exposures"] if row["advisory_id"] == "90")["overdue"])
@@ -340,7 +344,7 @@ class ContractTests(unittest.TestCase):
         self.assert_error(self.post("/plans", "ops", dict(body, slots=1001)), 422, "validation_failed")
         self.assert_error(self.post("/plans", "ops", dict(body, slots=-1)), 422, "validation_failed")
 
-    def test_c26_summary_sums_exact_risk(self):
+    def test_c29_summary_sums_exact_risk(self):
         self.release()
         self.publish("severe", severity=90)
         self.publish("medium", severity=70)
@@ -350,7 +354,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.get("/summary"), {"day": 8, "open_exposures": 4, "overdue": 2,
                                                 "exploited_open": 2, "risk": (3 + 5) * (90 * 10 * 5 + 70)})
 
-    def test_c27_all_mutations_require_key_and_scope_by_role(self):
+    def test_c30_all_mutations_require_key_and_scope_by_role(self):
         self.publish()
         for path, role, body in (
             ("/releases", "feed", {"day": 0, "package": "pkg", "version": "1.0.0"}),
@@ -368,7 +372,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.post("/plans", "ops", {"day": 0, "slots": 0}, key)[0], 201)
         self.assertEqual(self.post("/advisories/ADV/exploited", "feed", {"day": 0}, key)[0], 200)
 
-    def test_c28_replay_refusals_rotation_and_restart(self):
+    def test_c04_c30_replay_refusals_rotation_and_restart(self):
         bad_scan = {"day": 1, "packages": [{"package": "pkg", "version": "1.0.0"}]}
         path = "/deployments/dep-a/scans"
         refused = self.post(path, "scanner", bad_scan, "scan")
@@ -383,7 +387,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.post(path, "scanner-new", bad_scan, "stale"), stale)
         self.assert_error(self.post("/deployments/dep-b/scans", "scanner-new", bad_scan, "scan"), 409, "idempotency_key_reuse")
 
-    def test_c29_state_transfer_to_another_instance(self):
+    def test_c31_state_transfer_to_another_instance(self):
         self.release()
         self.release("2.0.0")
         self.scan()
@@ -415,7 +419,7 @@ class ContractTests(unittest.TestCase):
             self.assert_error(self.request("POST", "/_test/import", body=candidate), 422, "validation_failed")
         self.assertEqual(self.get("/summary"), summary)
 
-    def test_c30_loss_after_carrying_out_an_irreversible_patch(self):
+    def test_c29_c36_loss_after_carrying_out_an_irreversible_patch(self):
         self.release()
         self.release("2.0.0")
         self.scan()
@@ -428,6 +432,143 @@ class ContractTests(unittest.TestCase):
                 self.scan(upgrade["version"], deployment=upgrade["deployment_id"], day=day)
             loss += self.get("/summary")["risk"]
         self.assertEqual(loss, 270)
+
+    def test_c12_c13_c18_c19_c21_c24_ecosystem_aliases_and_original_spelling(self):
+        plain = {"package": "pkg", "version": "1.0.0"}
+        heron = {"ecosystem": "heron", "package": "pkg", "version": "1.0"}
+        for release in (plain, heron):
+            self.assertEqual(self.post("/releases", "feed", dict(release, day=0))[0], 201)
+        self.assert_error(self.post("/releases", "feed", dict(heron, day=0, version="0!1")), 409, "already_released")
+        self.assert_error(self.post("/releases", "feed", dict(plain, day=0, ecosystem=None)), 422, "validation_failed")
+        bounds = [{"introduced": "0!1.0.0", "fixed": "2.0.0.0"}]
+        advisory = {"ecosystem": "heron", "advisory_id": "H", "package": "pkg", "day": 0,
+                    "ranges": bounds, "severity": 90, "likelihood": 0}
+        status, response = self.post("/advisories", "feed", advisory)
+        self.assertEqual(status, 201)
+        self.assertEqual(response["advisory"]["ranges"], bounds)
+        self.publish("P")
+        scan = {"day": 1, "packages": [plain, dict(heron, version="1.0.0.0")]}
+        status, response = self.post("/deployments/dep-a/scans", "scanner", scan)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["deployment"]["packages"], [scan["packages"][1], dict(plain, ecosystem="plain")])
+        row, = self.get("/exposures?ecosystem=heron&limit=1")["exposures"]
+        self.assertEqual((row["ecosystem"], row["advisory_id"], row["version"]), ("heron", "H", "1.0.0.0"))
+        self.assertFalse(self.get("/exposures?ecosystem=heron&limit=1")["has_more"])
+        self.assert_error(self.request("GET", "/exposures?ecosystem=", "ops"), 422, "validation_failed")
+        self.assert_error(self.post("/deployments/dep-a/scans", "scanner", {
+            "day": 2, "packages": [heron, dict(heron, version="0!1")],
+        }), 422, "validation_failed")
+        self.post("/deployments/dep-a/scans", "scanner", {"day": 2, "packages": [heron, plain]})
+        row, = self.get("/exposures?ecosystem=heron")["exposures"]
+        self.assertEqual((row["opened_day"], row["fix_by"], row["version"]), (1, 8, "1.0"))
+
+    def test_c25_c26_c27_shared_slots_and_yanked_target_filter(self):
+        base = {"ecosystem": "wren", "package": "pkg", "day": 0}
+        for version in ("1.0.0+release", "2.0.0", "3.0.0+release"):
+            self.assertEqual(self.post("/releases", "feed", dict(base, version=version))[0], 201)
+        self.assertEqual(self.post("/advisories", "feed", dict(
+            base, advisory_id="W", severity=90, likelihood=80, ranges=[{"introduced": None, "fixed": "2.0.0"}],
+        ))[0], 201)
+        for deployment in ("dep-a", "dep-b"):
+            self.assertEqual(self.post(f"/deployments/{deployment}/scans", "scanner", {
+                "day": 0, "packages": [{"ecosystem": "wren", "package": "pkg", "version": "1.0.0+scan"}],
+            })[0], 200)
+        yank = dict(base, version="3.0.0+alias")
+        self.assertEqual(self.post("/yanks", "feed", yank, "yank"),
+                         (200, {"yank": dict(yank, version="3.0.0+release")}))
+        self.assert_error(self.post("/yanks", "feed", yank), 409, "already_yanked")
+        self.assert_error(self.post("/yanks", "feed", dict(yank, version="5.0.0")), 409, "unknown_release")
+        status, plan = self.post("/plans", "ops", {"day": 0, "slots": 1})
+        self.assertEqual(status, 201)
+        self.assertEqual({(u["deployment_id"], u["ecosystem"], u["version"]) for u in plan["plan"]["upgrades"]},
+                         {("dep-a", "wren", "2.0.0"), ("dep-b", "wren", "2.0.0")})
+        self.assertEqual(self.post("/deployments/dep-a/scans", "scanner", {
+            "day": 1, "packages": [{"ecosystem": "wren", "package": "pkg", "version": "3.0.0+scan"}],
+        })[0], 200)
+        snapshot = self.get("/_test/export", role=None)
+        self.assertEqual(self.request("POST", "/_test/import", raw=snapshot), (204, None))
+        self.assertEqual(self.post("/yanks", "feed", yank, "yank")[1]["yank"]["version"], "3.0.0+release")
+        self.assert_error(self.post("/yanks", "feed", dict(yank, day=1)), 409, "already_yanked")
+
+    def test_c08_c28_c30_freeze_scope_overlap_and_rotation(self):
+        self.release()
+        self.release("2.0.0")
+        self.publish()
+        self.scan()
+        body = {"day": 0, "deployment_id": "dep-a", "from": 0, "until": 1}
+        foreign = dict(body, deployment_id="dep-b")
+        self.assert_error(self.post("/freezes", "team-a", dict(foreign, until=True)), 422, "validation_failed")
+        refused = self.post("/freezes", "team-a", foreign, "shared")
+        self.assert_error(refused, 404, "not_found")
+        self.assertEqual(self.post("/freezes", "team-b", foreign, "shared"), (201, {"freeze": foreign}))
+        self.assertEqual(self.post("/freezes", "team-a", body, "own"), (201, {"freeze": body}))
+        self.assertEqual(self.post("/freezes", "ops", dict(body, **{"from": 1, "until": 7}))[0], 201)
+        self.assertEqual(self.post("/tokens", "ops", {
+            "day": 1, "team_id": "team-a", "token": fixture_token("team-rotated"),
+        })[0], 200)
+        self.service.close()
+        self.service = Service(self.path)
+        self.assertEqual(self.post("/freezes", "team-rotated", foreign, "shared"), refused)
+        self.assert_error(self.post("/freezes", "team-rotated", dict(foreign, day=1, **{"from": 1}), "shared"),
+                          409, "idempotency_key_reuse")
+        for day in (1, 7):
+            self.assertEqual(self.post("/plans", "ops", {"day": day, "slots": 1})[1]["plan"]["upgrades"], [])
+        self.assertEqual(len(self.post("/plans", "ops", {"day": 8, "slots": 1})[1]["plan"]["upgrades"]), 1)
+
+    def test_c31_imports_actual_stage_one_export_and_keeps_retry_bodies(self):
+        legacy = Path(__file__).resolve().parents[2] / "stage-1"
+        legacy_writer = """
+import json, sys
+from exposure.service import Service
+
+service = Service(":memory:")
+try:
+    for method, path, auth, key, body in json.load(sys.stdin):
+        status, _ = service.handle(method, path, authorization=auth, key=key, raw=json.dumps(body).encode())
+        assert status in (200, 201, 204, 409)
+    sys.stdout.buffer.write(service.handle("GET", "/_test/export")[1])
+finally:
+    service.close()
+"""
+        release = {"day": 0, "package": "pkg", "version": "1.0.0"}
+        scan = {"day": 0, "packages": [{"package": "pkg", "version": "1.0.0"}]}
+        plan = {"day": 7, "slots": 1}
+        requests = [
+            ("POST", "/_test/reset", None, None, initial_setup()),
+            ("POST", "/releases", credential("feed"), "release", release),
+            ("POST", "/releases", credential("feed"), "duplicate", release),
+            ("POST", "/releases", credential("feed"), "patched", dict(release, version="2.0.0")),
+            ("POST", "/deployments/dep-a/scans", credential("scanner"), "scan", scan),
+            ("POST", "/advisories", credential("feed"), "advisory", {
+                "day": 0, "package": "pkg", "advisory_id": "old", "severity": 90,
+                "likelihood": 0, "ranges": [{"introduced": None, "fixed": "2.0.0"}],
+            }),
+            ("POST", "/plans", credential("ops"), "plan", plan),
+            ("POST", "/tokens", credential("ops"), "rotate", {
+                "day": 8, "role": "feed", "token": fixture_token("new-feed"),
+            }),
+        ]
+        process = subprocess.run(
+            [sys.executable, "-B", "-c", legacy_writer], cwd=legacy,
+            input=json.dumps(requests).encode(), capture_output=True, check=True, timeout=10,
+        )
+        self.assertEqual(self.request("POST", "/_test/import", raw=process.stdout), (204, None))
+        self.assertEqual(self.get("/summary")["day"], 8)
+        self.assertEqual(self.get("/exposures")["exposures"][0]["ecosystem"], "plain")
+        entries = {entry[1]: (entry[-2], entry[-1]) for entry in json.loads(process.stdout)["payload"]["events"]}
+        for path, role, key, body in (
+            ("/releases", "new-feed", "release", release),
+            ("/releases", "new-feed", "duplicate", release),
+            ("/deployments/dep-a/scans", "scanner", "scan", scan),
+            ("/plans", "ops", "plan", plan),
+        ):
+            self.assertEqual(self.post(path, role, body, key), entries[key])
+        self.assert_error(self.post("/releases", "feed", release, "release"), 401, "unauthenticated")
+        self.assertEqual(self.post("/releases", "new-feed", dict(release, day=9, version="3.0.0"))[0], 201)
+        upgraded = self.get("/_test/export", role=None)
+        self.assertEqual(self.request("POST", "/_test/import", raw=upgraded), (204, None))
+        self.assertEqual(self.post("/plans", "ops", plan, "plan"), entries["plan"])
+        self.assertEqual(self.get("/summary")["day"], 9)
 
 
 if __name__ == "__main__":

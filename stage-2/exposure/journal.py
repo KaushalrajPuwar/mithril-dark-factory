@@ -8,7 +8,8 @@ from pathlib import Path
 from .contract import canonical, fields, require
 
 
-FORMAT = "exposure-stage-1"
+LEGACY_FORMAT = "exposure-stage-1"
+FORMAT = "exposure-stage-2"
 
 
 class Journal:
@@ -62,7 +63,7 @@ def unpack(document):
     fields(document, ("payload", "checksum"))
     payload = document["payload"]
     fields(payload, ("format", "reset", "events"))
-    require(payload["format"] == FORMAT and type(payload["events"]) is list)
+    require(payload["format"] in (LEGACY_FORMAT, FORMAT) and type(payload["events"]) is list)
     signature = document["checksum"]
     require(type(signature) is str and len(signature) == 64)
     try:
@@ -70,4 +71,4 @@ def unpack(document):
     except (ValueError, RecursionError):
         require(False)
     require(signature == digest)
-    return payload["reset"], payload["events"]
+    return payload["reset"], payload["events"], payload["format"]

@@ -69,7 +69,7 @@ class RuntimeTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_c05_runtime_port_health_and_chunked_json(self):
+    def test_c02_runtime_port_health_and_chunked_json(self):
         self.start()
         self.assertEqual(self.request("GET", "/health"), (200, {"status": "ok"}))
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
@@ -86,7 +86,7 @@ class RuntimeTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_c06_fifty_parallel_http_requests_serialize_duplicate_release(self):
+    def test_c03_c04_fifty_parallel_http_requests_serialize_duplicate_release(self):
         self.start()
         self.assertEqual(self.request("POST", "/_test/reset", body=initial_setup()), (204, None))
         body = {"day": 0, "package": "pkg", "version": "1.0.0"}
@@ -107,9 +107,9 @@ class RuntimeTests(unittest.TestCase):
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=50) as pool:
             retries = list(pool.map(retry, range(50)))
-        self.assertEqual(retries, [(201, {"release": new_body})] * 50)
+        self.assertEqual(retries, [(201, {"release": dict(new_body, ecosystem="plain")})] * 50)
 
-    def test_c06_fleet_data_limits(self):
+    def test_c03_fleet_data_limits(self):
         service = Service(self.database)
         self.addCleanup(service.close)
         keys = iter(range(100_000))
@@ -142,7 +142,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(len(result["plan"]["upgrades"]), 300)
 
-    def test_c07_abrupt_restart_keeps_acknowledged_state_and_response_history(self):
+    def test_c04_c30_abrupt_restart_keeps_acknowledged_state_and_response_history(self):
         self.start()
         self.assertEqual(self.request("POST", "/_test/reset", body=initial_setup()), (204, None))
         body = {"day": 7, "package": "pkg", "version": "1.0.0"}
@@ -160,13 +160,45 @@ class RuntimeTests(unittest.TestCase):
         scan = {"day": 9, "packages": [{"package": "pkg", "version": "1.0.0"}]}
         self.assertEqual(self.request("POST", "/deployments/dep-a/scans", "scanner", scan, "subsequent")[0], 200)
 
-    def test_c31_runnable_packaging_has_no_nested_repository(self):
+    def test_c02_c37_runnable_packaging_has_no_nested_repository(self):
         dockerfile = (STAGE / "Dockerfile").read_text()
         runbook = (STAGE / "RUN.md").read_text()
         self.assertIn('CMD ["python", "-m", "exposure.http"]', dockerfile)
-        self.assertIn("docker build -t exposure-stage-1 . && docker run", runbook)
+        self.assertIn("docker build -t exposure-stage-2 . && docker run -d", runbook)
         self.assertIn("/health", runbook)
         self.assertEqual(list(STAGE.rglob(".git")), [])
+
+    def test_c10_c32_c33_c34_c35_dashboard_bootstrap_and_asset_contract(self):
+        self.start()
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+        try:
+            for url, content_type in (
+                ("/dashboard", "text/html"),
+                ("/dashboard.css", "text/css"),
+                ("/dashboard.js", "text/javascript"),
+                ("/dashboard-icon.svg", "image/svg+xml"),
+            ):
+                connection.request("GET", url)
+                response = connection.getresponse()
+                content = response.read().decode()
+                self.assertEqual(response.status, 200)
+                self.assertTrue(response.getheader("Content-Type").startswith(content_type))
+                if url == "/dashboard":
+                    self.assertIn('data-testid="dashboard-token" type="password"', content)
+                    self.assertIn('id="fleet" hidden', content)
+                    self.assertIn('data-testid="dashboard-error" role="alert" hidden', content)
+                    for selector in ("dashboard-open", "dashboard-refresh", "summary-day", "summary-overdue",
+                                     "summary-open-exposures", "summary-exploited-open", "summary-risk",
+                                     "exposures", "exposures-ecosystem"):
+                        self.assertIn(f'data-testid="{selector}"', content)
+                    self.assertEqual(content.count("<svg "), 2)
+                    self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
+        finally:
+            connection.close()
+        self.assertEqual(self.request("POST", "/_test/reset", body=initial_setup()), (204, None))
+        self.assertEqual(self.request("GET", "/summary")[0], 401)
+        self.assertEqual(self.request("GET", "/summary", "team-a")[0], 403)
+        self.assertEqual(self.request("GET", "/summary", "ops")[0], 200)
 
 
 if __name__ == "__main__":

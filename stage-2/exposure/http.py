@@ -6,9 +6,22 @@ import re
 import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from .contract import RequestError, canonical
 from .service import Service
+
+
+ASSETS = Path(__file__).with_name("dashboard")
+DASHBOARD = {
+    url: ((ASSETS / filename).read_bytes(), content_type)
+    for url, filename, content_type in (
+        ("/dashboard", "index.html", "text/html; charset=utf-8"),
+        ("/dashboard.css", "dashboard.css", "text/css; charset=utf-8"),
+        ("/dashboard.js", "dashboard.js", "text/javascript; charset=utf-8"),
+        ("/dashboard-icon.svg", "icon.svg", "image/svg+xml"),
+    )
+}
 
 
 class Server(ThreadingHTTPServer):
@@ -84,12 +97,16 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid content length")
         return self._read_exact(int(lengths[0]))
 
-    def _respond(self, status, payload):
+    def _respond(self, status, payload, content_type="application/json"):
         if not isinstance(payload, bytes):
             payload = b"" if payload is None else canonical(payload).encode("ascii")
         self.send_response(status)
         if status != 204:
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
+        if content_type.startswith("text/html"):
+            self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(payload)))
         if self.close_connection:
             self.send_header("Connection", "close")
@@ -104,16 +121,21 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             self.close_connection = True
             raw = b""
+        content_type = "application/json"
         try:
-            status, response = self.server.service.handle(
-                self.command, path, query, self._header("Authorization"), self._header("Idempotency-Key"), raw
-            )
+            if self.command in ("GET", "HEAD") and path in DASHBOARD:
+                response, content_type = DASHBOARD[path]
+                status = 200
+            else:
+                status, response = self.server.service.handle(
+                    self.command, path, query, self._header("Authorization"), self._header("Idempotency-Key"), raw
+                )
         except Exception:
             logging.exception("Request failed")
             error = RequestError(500, "internal_error")
             status, response = error.status, error.response()
         try:
-            self._respond(status, response)
+            self._respond(status, response, content_type)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
 
