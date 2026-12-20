@@ -145,10 +145,32 @@ def validate_reset(body):
         deployment_ids.add(deployment_id)
 
 
-def validate_release(body):
+def validate_yank(body):
     fields(body, ("day", "package", "version"), ("ecosystem",))
     ecosystem, _ = validate_package(body)
     validate_version(ecosystem, body["version"])
+
+
+def validate_range(ecosystem, bounds):
+    fields(bounds, ("introduced", "fixed"))
+    start = None if bounds["introduced"] is None else validate_version(ecosystem, bounds["introduced"])
+    stop = None if bounds["fixed"] is None else validate_version(ecosystem, bounds["fixed"])
+    require(start is None or stop is None or start < stop)
+
+
+def validate_release(body):
+    fields(body, ("day", "package", "version"), ("ecosystem", "requires"))
+    ecosystem, name = validate_package(body)
+    validate_version(ecosystem, body["version"])
+    requirements = body.get("requires", [])
+    require(type(requirements) is list and len(requirements) <= 10)
+    seen = {name}
+    for item in requirements:
+        fields(item, ("package", "range"))
+        target = item["package"]
+        require(matches(target, PACKAGE) and target not in seen)
+        validate_range(ecosystem, item["range"])
+        seen.add(target)
 
 
 def validate_advisory(body):
@@ -160,10 +182,7 @@ def validate_advisory(body):
     ranges = body["ranges"]
     require(type(ranges) is list and 1 <= len(ranges) <= 10)
     for bounds in ranges:
-        fields(bounds, ("introduced", "fixed"))
-        start = None if bounds["introduced"] is None else validate_version(ecosystem, bounds["introduced"])
-        stop = None if bounds["fixed"] is None else validate_version(ecosystem, bounds["fixed"])
-        require(start is None or stop is None or start < stop)
+        validate_range(ecosystem, bounds)
 
 
 def validate_exploited(body):
@@ -224,7 +243,7 @@ class Route:
 
 ROUTES = {
     ("POST", "/releases"): Route("release", ("feed",), validate=validate_release),
-    ("POST", "/yanks"): Route("yank", ("feed",), validate=validate_release),
+    ("POST", "/yanks"): Route("yank", ("feed",), validate=validate_yank),
     ("POST", "/freezes"): Route("freeze", ("ops", "team"), validate=validate_freeze),
     ("POST", "/advisories"): Route("advisory", ("feed",), validate=validate_advisory),
     ("POST", "/tokens"): Route("rotate", ("ops",), validate=validate_rotation),
@@ -257,16 +276,39 @@ def validate_write(route, body):
     integer(body["day"], 0)
 
 
-def exposure_query(query, visible):
+def query_pairs(query):
     try:
-        pairs = parse_qsl(query, keep_blank_values=True, errors="strict")
+        return parse_qsl(query, keep_blank_values=True, errors="strict")
     except UnicodeError as error:
         raise RequestError(422, "validation_failed") from error
+
+
+def historical_day(raw, floor, latest):
+    if raw is None:
+        return latest
+    require(re.fullmatch(r"[0-9]+", raw) is not None)
+    digits = raw.lstrip("0") or "0"
+    maximum = str(latest)
+    require((len(digits), digits) <= (len(maximum), maximum))
+    day = int(digits)
+    require(day >= floor)
+    return day
+
+
+def historical_query(query, floor, latest):
+    pairs = query_pairs(query)
+    require(len(pairs) <= 1 and all(key == "as_of" for key, _ in pairs))
+    return historical_day(pairs[0][1] if pairs else None, floor, latest)
+
+
+def exposure_query(query, visible, floor, latest):
+    pairs = query_pairs(query)
     values = dict(pairs)
     deployment_id = values.get("deployment_id")
     if deployment_id is not None:
         visible(deployment_id)
-    require(len(values) == len(pairs) and values.keys() <= {"deployment_id", "limit", "after", "ecosystem"})
+    filters = [key for key, _ in pairs if key != "as_of"]
+    require(len(filters) == len(set(filters)) and set(filters) <= {"deployment_id", "limit", "after", "ecosystem"})
     ecosystem = values.get("ecosystem")
     require(ecosystem is None or ecosystem in ECOSYSTEMS)
     raw_limit = values.get("limit", "100")
@@ -277,4 +319,6 @@ def exposure_query(query, visible):
     integer(limit, 1, 500)
     after = tuple(values["after"].split("/")) if "after" in values else ("", "")
     require("after" not in values or len(after) == 2 and all(matches(part, ID) for part in after))
-    return deployment_id, limit, after, ecosystem
+    require(sum(key == "as_of" for key, _ in pairs) <= 1)
+    day = historical_day(values.get("as_of"), floor, latest)
+    return deployment_id, limit, after, ecosystem, day

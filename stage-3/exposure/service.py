@@ -1,16 +1,18 @@
 """Request sequencing, durable retries, and state restoration."""
 
 import json
+from collections import defaultdict
 from dataclasses import dataclass
 from threading import RLock
 
 from .contract import (
-    ID, RequestError, canonical, conflict, exposure_query, fields, matches,
+    ID, RequestError, canonical, conflict, exposure_query, fields, historical_query, matches,
     read_json, require, resolve, valid_key, validate_package, validate_reset, validate_version, validate_write,
 )
 from .domain import State
+from .dependencies import DeploymentOptions, has_closing_extension, slot_key
 from .journal import LEGACY_FORMAT, Journal, unpack
-from .planner import feasible_pairs, plan_upgrades, slot_key
+from .planner import plan_upgrades
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +25,7 @@ class Completed:
 
 def validate_saved_upgrades(state, day, slots, upgrades):
     require(type(upgrades) is list and (slots > 0 or not upgrades))
-    selected = set()
+    selected = defaultdict(dict)
     paid = set()
     for upgrade in upgrades:
         fields(upgrade, ("deployment_id", "ecosystem", "package", "version"))
@@ -31,18 +33,21 @@ def validate_saved_upgrades(state, day, slots, upgrades):
         require(matches(deployment_id, ID))
         package = validate_package(upgrade)
         target = validate_version(package[0], upgrade["version"])
-        pair = deployment_id, package
         deployment = state.deployments.get(deployment_id)
-        require(pair not in selected and deployment is not None and deployment.eligible(day))
+        require(package not in selected[deployment_id] and deployment is not None and deployment.eligible(day))
         current = deployment.packages.get(package)
         require(current is not None and target > current.identity)
-        require(target in state.release_text.get(package, ()) and target not in state.yanked.get(package, ()))
-        selected.add(pair)
+        released_text = state.release_text.get(package, {}).get(target)
+        require(upgrade["version"] == released_text and target not in state.yanked.get(package, ()))
+        selected[deployment_id][package] = target
         paid.add(slot_key(deployment_id, package, target))
         require(len(paid) <= slots)
-    if len(paid) < slots:
-        require(all((deployment.deployment_id, package) in selected
-                    for deployment, package, *_ in feasible_pairs(state, day)))
+    for deployment_id, changes in selected.items():
+        options = DeploymentOptions(state, state.deployments[deployment_id])
+        require(options.first_violation(changes) is None)
+    remaining = slots - len(paid)
+    if remaining:
+        require(not has_closing_extension(state, day, selected, paid, remaining))
 
 
 def saved_plan(payload, verify, legacy):
@@ -118,24 +123,25 @@ class Service:
         self.lock = RLock()
         self.journal = Journal(database)
         self.state, self.completed = self._restore(
-            self.journal.initial(), (json.loads(entry) for (entry,) in self.journal.entries()), verify=False
+            self.journal.initial(), (json.loads(entry) for (entry,) in self.journal.entries()),
+            verify=False, legacy_events=self.journal.legacy_events(),
         )
 
     @staticmethod
-    def _restore(initial, events, *, verify, legacy_only=False):
+    def _restore(initial, events, *, verify, legacy_events, legacy_only=False):
         if verify and initial is not None:
             validate_reset(initial)
         state = State(initial)
         completed = {}
         saw_native = False
-        for entry in events:
+        for position, entry in enumerate(events, start=1):
             if verify:
                 require(type(entry) is list and len(entry) == 6)
             writer, key, path, body, original_status, original_payload = entry
             legacy = type(writer) is str
             if legacy:
                 if verify:
-                    require(not saw_native and writer in ("feed", "ops", "scanner"))
+                    require(position <= legacy_events and not saw_native and writer in ("feed", "ops", "scanner"))
                 caller = writer, None
             else:
                 if verify:
@@ -159,6 +165,8 @@ class Service:
             if verify:
                 require(role in route.roles and route.validate is not None)
                 validate_write(route, body)
+                if position <= legacy_events and route.operation == "release":
+                    require("requires" not in body)
                 if legacy:
                     validate_legacy_body(route, body)
             subject = request_subject(state, route, identifier, team)
@@ -167,11 +175,15 @@ class Service:
             )
             if verify:
                 require(type(original_status) is int and status == original_status)
+                if position <= legacy_events and route.operation == "release" and status == 201:
+                    del payload["release"]["requires"]
                 if legacy:
                     payload = legacy_response(payload)
                 require(canonical(payload) == canonical(original_payload))
             if apply is not None:
                 state.accept(body["day"], apply)
+            if position == legacy_events:
+                state.history_floor = state.day
             completed[cache_key] = Completed(path, canonical(body), original_status, original_payload)
         return state, completed
 
@@ -220,14 +232,17 @@ class Service:
             return self._write(route, subject, caller, path, key, body)
 
     def _read(self, route, subject, query, team):
-        if route.operation == "get_deployment":
-            return {"deployment": subject.record()}
         if route.operation == "get_advisory":
             return {"advisory": subject.record()}
-        if route.operation == "summary":
-            return self.state.summary()
-        arguments = exposure_query(query, lambda identifier: self.state.deployment(identifier, team))
-        return self.state.exposures(team, *arguments)
+        state = self.state
+        if route.operation == "exposures":
+            arguments = exposure_query(query, lambda identifier: state.deployment(identifier, team),
+                                       state.history_floor, state.day)
+            return state.exposures(team, *arguments)
+        day = historical_query(query, state.history_floor, state.day)
+        if route.operation == "get_deployment":
+            return {"deployment": state.deployment_at(subject, day).record()}
+        return state.summary(day)
 
     def _write(self, route, subject, caller, path, key, body):
         cache_key = caller, key
@@ -245,12 +260,15 @@ class Service:
         return status, payload
 
     def _import(self, raw):
-        initial, events, format_name = unpack(read_json(raw))
+        initial, events, format_name, legacy_events = unpack(read_json(raw))
         try:
-            state, completed = self._restore(initial, events, verify=True, legacy_only=format_name == LEGACY_FORMAT)
+            state, completed = self._restore(
+                initial, events, verify=True, legacy_events=legacy_events,
+                legacy_only=format_name == LEGACY_FORMAT,
+            )
         except RequestError as error:
             raise RequestError(422, "validation_failed") from error
         with self.lock:
-            self.journal.replace(initial, events)
+            self.journal.replace(initial, events, legacy_events)
             self.state, self.completed = state, completed
         return 204, None

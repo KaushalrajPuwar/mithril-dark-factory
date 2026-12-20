@@ -2,6 +2,7 @@ import concurrent.futures
 import http.client
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -69,7 +70,7 @@ class RuntimeTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_c02_runtime_port_health_and_chunked_json(self):
+    def test_c01_c02_runtime_port_health_and_chunked_json(self):
         self.start()
         self.assertEqual(self.request("GET", "/health"), (200, {"status": "ok"}))
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
@@ -86,7 +87,7 @@ class RuntimeTests(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_c03_c04_fifty_parallel_http_requests_serialize_duplicate_release(self):
+    def test_c28_c34_fifty_parallel_http_requests_serialize_duplicate_release(self):
         self.start()
         self.assertEqual(self.request("POST", "/_test/reset", body=initial_setup()), (204, None))
         body = {"day": 0, "package": "pkg", "version": "1.0.0"}
@@ -107,9 +108,9 @@ class RuntimeTests(unittest.TestCase):
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=50) as pool:
             retries = list(pool.map(retry, range(50)))
-        self.assertEqual(retries, [(201, {"release": dict(new_body, ecosystem="plain")})] * 50)
+        self.assertEqual(retries, [(201, {"release": dict(new_body, ecosystem="plain", requires=[])})] * 50)
 
-    def test_c03_fleet_data_limits(self):
+    def test_c34_fleet_data_limits(self):
         service = Service(self.database)
         self.addCleanup(service.close)
         keys = iter(range(100_000))
@@ -142,7 +143,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(len(result["plan"]["upgrades"]), 300)
 
-    def test_c04_c30_abrupt_restart_keeps_acknowledged_state_and_response_history(self):
+    def test_c28_c29_abrupt_restart_keeps_acknowledged_state_and_response_history(self):
         self.start()
         self.assertEqual(self.request("POST", "/_test/reset", body=initial_setup()), (204, None))
         body = {"day": 7, "package": "pkg", "version": "1.0.0"}
@@ -152,23 +153,36 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/tokens", "ops", {
             "day": 9, "role": "feed", "token": fixture_token("feed-rotated"),
         }, "rotate")[0], 200)
+        scan = {"day": 9, "packages": [{"package": "pkg", "version": "1.0.0"}]}
+        self.assertEqual(self.request("POST", "/deployments/dep-a/scans", "scanner", scan, "scan")[0], 200)
+        self.assertEqual(self.request("POST", "/advisories", "feed-rotated", {
+            "day": 10, "package": "pkg", "advisory_id": "ADV", "severity": 90, "likelihood": 0,
+            "ranges": [{"introduced": None, "fixed": None}],
+        }, "advisory")[0], 201)
+        historic = self.request("GET", "/deployments/dep-a?as_of=9", "ops")
+        exposures = self.request("GET", "/exposures", "ops")
+        process = self.process
         self.stop()
+        self.assertEqual(process.returncode, -signal.SIGKILL)
         self.start()
-        self.assertEqual(self.request("GET", "/summary", "ops")[1]["day"], 9)
+        self.assertEqual(self.request("GET", "/summary", "ops")[1]["day"], 10)
+        self.assertEqual(self.request("GET", "/summary?as_of=9", "ops")[1]["open_exposures"], 0)
+        self.assertEqual(self.request("GET", "/deployments/dep-a?as_of=9", "ops"), historic)
+        self.assertEqual(self.request("GET", "/exposures", "ops"), exposures)
         self.assertEqual(self.request("POST", "/releases", "feed-rotated", body, "accepted"), accepted)
         self.assertEqual(self.request("POST", "/releases", "feed-rotated", body, "refused"), refused)
-        scan = {"day": 9, "packages": [{"package": "pkg", "version": "1.0.0"}]}
-        self.assertEqual(self.request("POST", "/deployments/dep-a/scans", "scanner", scan, "subsequent")[0], 200)
+        self.assertEqual(self.request("POST", "/deployments/dep-a/scans", "scanner", dict(scan, day=11), "subsequent")[0], 200)
 
-    def test_c02_c37_runnable_packaging_has_no_nested_repository(self):
+    def test_c01_c36_runnable_packaging_has_no_nested_repository(self):
         dockerfile = (STAGE / "Dockerfile").read_text()
         runbook = (STAGE / "RUN.md").read_text()
         self.assertIn('CMD ["python", "-m", "exposure.http"]', dockerfile)
-        self.assertIn("docker build -t exposure-stage-2 . && docker run -d", runbook)
+        self.assertIn("docker build -t exposure-stage-3 . && docker run -d", runbook)
+        self.assertIn("docker kill -s KILL exposure-stage-3", runbook)
         self.assertIn("/health", runbook)
         self.assertEqual(list(STAGE.rglob(".git")), [])
 
-    def test_c10_c32_c33_c34_c35_dashboard_bootstrap_and_asset_contract(self):
+    def test_c02_c32_c33_dashboard_bootstrap_and_asset_contract(self):
         self.start()
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
         try:

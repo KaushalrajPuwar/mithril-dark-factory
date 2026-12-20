@@ -5,6 +5,8 @@ from collections import defaultdict
 from dataclasses import dataclass, field, replace
 
 from .contract import conflict, missing
+from .dependencies import Requirement, provenance
+from .history import FleetHistory
 from .versions import package_key, parse_version
 
 
@@ -24,6 +26,7 @@ class Deployment:
     exposures: dict = field(default_factory=dict)
     last_scan_day: int | None = None
     freezes: tuple = ()
+    via: dict = field(default_factory=dict)
 
     def eligible(self, day):
         return day % 7 in self.windows and not any(start <= day <= end for start, end in self.freezes)
@@ -105,12 +108,15 @@ def weight(deployment, advisory, exposure, day):
 class State:
     def __init__(self, initial=None):
         self.day = 0
+        self.history_floor = 0
+        self.history = FleetHistory()
         self.deployments = {}
         self.advisories = {}
         self.advisories_by_package = defaultdict(dict)
         self.installed_by_package = defaultdict(set)
         self.releases = {}
         self.release_text = defaultdict(dict)
+        self.requirements = {}
         self.yanked = defaultdict(set)
         self.plans = {}
         self.tokens = {}
@@ -129,6 +135,8 @@ class State:
                 for item in initial["deployments"]
             }
         self.deployment_ids = sorted(self.deployments)
+        for deployment in self.deployments.values():
+            self.history.record_deployment(0, deployment)
 
     def _set_token(self, caller, value):
         if caller in self.callers:
@@ -155,12 +163,16 @@ class State:
         version = parse_version(package[0], text)
         if version in self.release_text.get(package, ()):
             conflict("already_released")
+        wire_requirements = body.get("requires", [])
+        requirements = tuple(Requirement.from_wire(package[0], item) for item in wire_requirements)
 
         def apply():
             self.release_text[package][version] = text
             insort(self.releases.setdefault(package, []), version)
+            if requirements:
+                self.requirements.setdefault(package, {})[version] = requirements
 
-        return 201, {"release": dict(body, ecosystem=package[0])}, apply
+        return 201, {"release": dict(body, ecosystem=package[0], requires=wire_requirements)}, apply
 
     def yank(self, _identifier, body):
         package = package_key(body)
@@ -188,7 +200,8 @@ class State:
             for deployment_id in self.installed_by_package.get(item.package, ()):
                 deployment = self.deployments[deployment_id]
                 if item.affects(deployment.packages[item.package].identity):
-                    deployment.exposures[identifier] = Exposure.open(item.published_day, item.severity)
+                    self._set_exposure(deployment, identifier, item.published_day,
+                                       Exposure.open(item.published_day, item.severity))
 
         return 201, {"advisory": item.record()}, apply
 
@@ -213,14 +226,17 @@ class State:
                 conflict("unknown_release")
             packages[package] = InstalledVersion(version, text)
         day = body["day"]
-        updated = replace(deployment, packages=packages, last_scan_day=day)
+        updated = replace(
+            deployment, packages=packages, last_scan_day=day, via=provenance(packages, self.requirements),
+        )
 
         def apply():
             self.deployments[deployment.deployment_id] = updated
+            self.history.record_deployment(day, updated)
             for name in deployment.packages.keys() - packages.keys():
                 self.installed_by_package[name].remove(deployment.deployment_id)
                 for identifier in self.advisories_by_package.get(name, ()):
-                    updated.exposures.pop(identifier, None)
+                    self._set_exposure(updated, identifier, day, None)
             for name, version in packages.items():
                 previous = deployment.packages.get(name)
                 if previous is not None and version.identity == previous.identity:
@@ -229,9 +245,9 @@ class State:
                     self.installed_by_package[name].add(deployment.deployment_id)
                 for identifier, item in self.advisories_by_package.get(name, {}).items():
                     if not item.affects(version.identity):
-                        updated.exposures.pop(identifier, None)
+                        self._set_exposure(updated, identifier, day, None)
                     elif identifier not in updated.exposures:
-                        updated.exposures[identifier] = Exposure.open(day, item.severity)
+                        self._set_exposure(updated, identifier, day, Exposure.open(day, item.severity))
 
         return 200, {"deployment": updated.record()}, apply
 
@@ -259,6 +275,7 @@ class State:
 
         def apply():
             self.deployments[deployment.deployment_id] = updated
+            self.history.record_deployment(body["day"], updated)
 
         return 200, {"deployment": updated.record()}, apply
 
@@ -292,7 +309,27 @@ class State:
         self.day = day
         self.cached_summary = None
 
-    def exposures(self, team, deployment_id, limit, after, ecosystem):
+    def _set_exposure(self, deployment, identifier, day, exposure):
+        if exposure is None:
+            if deployment.exposures.pop(identifier, None) is None:
+                return
+        else:
+            deployment.exposures[identifier] = exposure
+        self.history.record_exposure(day, deployment.deployment_id, identifier, exposure)
+
+    def deployment_at(self, deployment, day):
+        if day == self.day:
+            return deployment
+        return self.history.deployments[deployment.deployment_id].at(day)
+
+    def _open_at(self, deployment, day):
+        if day == self.day:
+            return deployment.exposures.items()
+        return self.history.exposures_at(deployment.deployment_id, day)
+
+    def exposures(self, team, deployment_id, limit, after, ecosystem, day=None):
+        if day is None:
+            day = self.day
         result = []
         if deployment_id is None:
             start = bisect_left(self.deployment_ids, after[0])
@@ -303,7 +340,8 @@ class State:
             deployment = self.deployments[identifier]
             if team is not None and deployment.team_id != team:
                 continue
-            for advisory_id in sorted(deployment.exposures):
+            deployment = self.deployment_at(deployment, day)
+            for advisory_id, exposure in sorted(self._open_at(deployment, day)):
                 if (identifier, advisory_id) <= after:
                     continue
                 advisory = self.advisories[advisory_id]
@@ -311,7 +349,6 @@ class State:
                     continue
                 if len(result) == limit:
                     return {"exposures": result, "has_more": True}
-                exposure = deployment.exposures[advisory_id]
                 result.append({
                     "deployment_id": identifier,
                     "advisory_id": advisory_id,
@@ -320,27 +357,33 @@ class State:
                     "version": deployment.packages[advisory.package].text,
                     "opened_day": exposure.opened_day,
                     "fix_by": exposure.fix_by,
-                    "exploited": advisory.exploited_day is not None,
-                    "overdue": self.day > exposure.fix_by,
+                    "exploited": advisory.exploited_day is not None and advisory.exploited_day <= day,
+                    "overdue": day > exposure.fix_by,
+                    "via": list(deployment.via[advisory.package]),
                 })
         return {"exposures": result, "has_more": False}
 
-    def summary(self):
-        if self.cached_summary is not None:
+    def summary(self, day=None):
+        if day is None:
+            day = self.day
+        if day == self.day and self.cached_summary is not None:
             return self.cached_summary
         open_count = overdue = exploited = risk = 0
         for deployment in self.deployments.values():
-            open_count += len(deployment.exposures)
-            for identifier, exposure in deployment.exposures.items():
+            deployment = self.deployment_at(deployment, day)
+            for identifier, exposure in self._open_at(deployment, day):
                 advisory = self.advisories[identifier]
-                overdue += self.day > exposure.fix_by
-                exploited += advisory.exploited_day is not None
-                risk += weight(deployment, advisory, exposure, self.day)
-        self.cached_summary = {
-            "day": self.day,
+                open_count += 1
+                overdue += day > exposure.fix_by
+                exploited += advisory.exploited_day is not None and advisory.exploited_day <= day
+                risk += weight(deployment, advisory, exposure, day)
+        result = {
+            "day": day,
             "open_exposures": open_count,
             "overdue": overdue,
             "exploited_open": exploited,
             "risk": risk,
         }
-        return self.cached_summary
+        if day == self.day:
+            self.cached_summary = result
+        return result
