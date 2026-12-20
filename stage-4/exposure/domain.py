@@ -131,10 +131,12 @@ class State:
         self.requirements = {}
         self.yanked = defaultdict(set)
         self.plans = {}
+        self.plan_sequences = {}
         self.tokens = {}
         self.callers = {}
         self.used_tokens = set()
         self.cached_summaries = {}
+        self.cached_historical_exposures = {}
         if initial is not None:
             for role in ("feed", "scanner", "ops"):
                 self._set_token((role, None), initial[f"{role}_token"])
@@ -392,6 +394,7 @@ class State:
 
         def apply():
             self.plans[day] = plan
+            self.plan_sequences[day] = self.sequence
 
         return 201, {"plan": plan}, apply
 
@@ -421,7 +424,7 @@ class State:
             return
         scans = self.history.scans[deployment.deployment_id]
         scan_index = scans.index_at(day, cutoff)
-        for package in deployment.packages:
+        for package, installed in deployment.packages.items():
             if ecosystem is not None and package[0] != ecosystem:
                 continue
             versions = None
@@ -431,7 +434,7 @@ class State:
                 if index < 0:
                     continue
                 advisory = revisions.values[index]
-                if advisory.withdrawn_day is not None:
+                if advisory.withdrawn_day is not None or not advisory.affects(installed.identity):
                     continue
                 if versions is None:
                     versions = InstalledTimeline(scans, scan_index, package, cutoff)
@@ -445,8 +448,23 @@ class State:
                 advisory = self.advisories[identifier]
                 if ecosystem is None or advisory.package[0] == ecosystem:
                     yield advisory, exposure
-        else:
+            return
+        if ecosystem is not None:
             yield from self._historical_open(deployment, day, cutoff, ecosystem)
+            return
+
+        # The accepted prefix is immutable. Reuse exposure reconstruction for
+        # adjacent pages and a summary of that same historical view.
+        view = day, cutoff
+        by_deployment = self.cached_historical_exposures.get(view)
+        if by_deployment is None:
+            if len(self.cached_historical_exposures) == 2:
+                del self.cached_historical_exposures[next(iter(self.cached_historical_exposures))]
+            by_deployment = self.cached_historical_exposures[view] = {}
+        identifier = deployment.deployment_id
+        if identifier not in by_deployment:
+            by_deployment[identifier] = tuple(self._historical_open(deployment, day, cutoff))
+        yield from by_deployment[identifier]
 
     def _exploited(self, identifier, day, cutoff):
         effective = self.advisories[identifier].exploited_day

@@ -235,8 +235,10 @@ class DeploymentOptions:
     def extension(self, package, targets, selected, paid, remaining, time_left=None):
         """Reuse a completed extension result on identical installed dependency components."""
         if package not in self.release_classes.neighbors:
-            return self.bundle_for_targets(package, targets, selected, paid, remaining, newest=True,
-                                           time_left=time_left)
+            # Neither an installed release nor a tentative upgrade can mention it.
+            version = next((version for version in targets
+                            if remaining or slot_key(self.deployment_id, package, version) in paid), None)
+            return {package: version} if version is not None else None
         if package not in self.components:
             found = {package}
             pending = [package]

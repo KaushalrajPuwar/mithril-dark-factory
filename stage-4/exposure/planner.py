@@ -11,6 +11,7 @@ from time import monotonic
 
 from .dependencies import DeploymentOptions, ReleaseClasses, slot_key
 from .domain import Exposure, weight
+from .outcomes import ExecutionOutcomes
 
 
 class PackageRisk:
@@ -50,8 +51,9 @@ class PackageRisk:
 class Forecast:
     """Expected severity weighted by exploit risk and deadline over a short horizon."""
 
-    def __init__(self, day):
+    def __init__(self, day, outcomes):
         self.day = day
+        self.outcomes = outcomes
         self.costs = {}
         self.new_deadlines = {}
 
@@ -134,16 +136,21 @@ class Site:
         return self.scores[package]
 
     def benefit(self, bundle):
-        return self.deployment.criticality * sum(impacts[version][1] for package, version in bundle.items()
-                                                 if (impacts := self.impacts(package)))
+        return self.deployment.criticality * sum(
+            self.forecast.outcomes.value(self.deployment, package, version, impacts[version][1])
+            for package, version in bundle.items() if (impacts := self.impacts(package))
+        )
 
-    def clear_benefit(self, package):
+    def clear_benefit(self, package, target):
         risk = self.packages[package]
         current = self.unaccepted_mask(risk, risk.mask(self.options.current[package]))
-        return self.deployment.criticality * sum(self.forecast.cost(
+        raw_gain = sum(self.forecast.cost(
             risk.advisories[index], self.deployment.exposures[risk.advisories[index].advisory_id].fix_by,
             self.horizon,
         ) for index in members(current))
+        return self.deployment.criticality * self.forecast.outcomes.value(
+            self.deployment, package, target, raw_gain,
+        )
 
     def closing(self, package):
         if package not in self.closers:
@@ -189,10 +196,9 @@ def make_upgrade(state, deployment_id, package, version):
             "version": state.release_text[package][version]}
 
 
-def unconstrained_latest(state, day, slots):
+def unconstrained_latest(state, day, slots, forecast):
     """When a common safe release dominates, each purchase covers a disjoint group."""
     targets = {}
-    forecast = Forecast(day)
     gains = defaultdict(int)
     purchases = defaultdict(list)
     for deployment in state.deployments.values():
@@ -209,7 +215,8 @@ def unconstrained_latest(state, day, slots):
             if package not in targets:
                 yanked = state.yanked.get(package, ())
                 newest = next((version for version in reversed(state.releases[package]) if version not in yanked), None)
-                if newest is not None and any(item.affects(newest) for item in state.advisories_by_package[package].values()):
+                if newest is not None and any(item.withdrawn_day is None and item.affects(newest)
+                                              for item in state.advisories_by_package[package].values()):
                     return None
                 targets[package] = newest
             newest = targets[package]
@@ -218,7 +225,7 @@ def unconstrained_latest(state, day, slots):
         for package, gain in package_gains.items():
             newest = targets[package]
             group = slot_key(deployment_id, package, newest)
-            gains[group] += gain * deployment.criticality
+            gains[group] += forecast.outcomes.value(deployment, package, newest, gain) * deployment.criticality
             purchases[group].append((deployment_id, package, newest))
 
     chosen = sorted(purchases, key=gains.__getitem__, reverse=True)[:slots]
@@ -273,6 +280,9 @@ def buy_batches(batches, slots, paid, time_left):
 def advance_safe_versions(sites, slots, paid, collect_more, time_left):
     """Use spare capacity for directly compatible releases with no known exposure."""
     groups = defaultdict(list)
+    if not sites:
+        return
+    connected = sites[0].options.release_classes.neighbors
     for site in sites:
         if not collect_more():
             break
@@ -285,16 +295,16 @@ def advance_safe_versions(sites, slots, paid, collect_more, time_left):
             if newest is None or newest <= installed:
                 continue
             bundle = {package: newest}
-            if local.first_violation(site.selected | bundle) is not None:
+            if package in connected and local.first_violation(site.selected | bundle) is not None:
                 continue
-            immediately = site.clear_benefit(package)
+            immediately = site.clear_benefit(package, newest)
             # With no current exposure, prefer advancing installations of packages
             # that have seen more advisories and have fallen further behind.
             preventive = min(5, len(local.targets(package))) * len(risk.advisories) * site.deployment.criticality
-            gain = immediately or preventive
+            gain = immediately or site.forecast.outcomes.value(site.deployment, package, newest, preventive)
             group = slot_key(local.deployment_id, package, newest)
             groups[group].append((site, bundle, gain))
-    batches = [Batch(frozenset((key,)), choices, sum(gain for _, _, gain in choices))
+    batches = [Batch(frozenset((key,)), choices, sum(gain for _, _, gain in choices), independent=key[0] not in connected)
                for key, choices in groups.items()]
     buy_batches(batches, slots, paid, time_left)
 
@@ -302,12 +312,13 @@ def advance_safe_versions(sites, slots, paid, collect_more, time_left):
 def plan_upgrades(state, day, slots):
     if not slots:
         return []
+    started = monotonic()
+    forecast = Forecast(day, ExecutionOutcomes(state, day))
     if not state.requirements:
-        simple = unconstrained_latest(state, day, slots)
+        simple = unconstrained_latest(state, day, slots, forecast)
         if simple is not None:
             return simple
 
-    started = monotonic()
     collect_until = started + .075
     cutoff = started + .120
 
@@ -323,7 +334,6 @@ def plan_upgrades(state, day, slots):
         for package, rows in state.advisories_by_package.items()
     }
     release_classes = ReleaseClasses(state.requirements)
-    forecast = Forecast(day)
     sites = []
     exposed_sites = defaultdict(list)
     package_weight = defaultdict(int)
@@ -359,7 +369,7 @@ def plan_upgrades(state, day, slots):
         if package not in connected and latest is not None:
             if latest > site.options.current[package]:
                 key = slot_key(site.deployment.deployment_id, package, latest)
-                independent_groups[key].append((site, {package: latest}, 1 + site.clear_benefit(package)))
+                independent_groups[key].append((site, {package: latest}, 1 + site.clear_benefit(package, latest)))
         else:
             ranked.append((site, package))
 
@@ -377,7 +387,7 @@ def plan_upgrades(state, day, slots):
                                                      newest=True, time_left=collect_more))
             if not bundle:
                 continue
-            gain = site.clear_benefit(package) if can_clear else site.benefit(bundle)
+            gain = site.clear_benefit(package, version) if can_clear else site.benefit(bundle)
             if gain <= 0:
                 continue
             keys = frozenset(slot_key(site.deployment.deployment_id, name, target)
