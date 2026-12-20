@@ -267,7 +267,6 @@ tbody tr.critical td:first-child { box-shadow: inset 3px 0 var(--exploited); }
 .delta { display: block; color: var(--muted); font-size: 11px; }
 .status-label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 4px; font-size: 12px; font-weight: 650; }
 .status-label .shape { margin-right: 2px; }
-.primary-state { text-transform: capitalize; }
 .empty { padding: 28px 16px; font-size: 14px; }
 
 #detail {
