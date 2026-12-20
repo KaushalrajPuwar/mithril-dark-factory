@@ -2,11 +2,12 @@
 
 from bisect import bisect_left
 from itertools import accumulate
+from math import exp
 from operator import and_, xor
 from time import monotonic
 
 from .contract import version_text
-from .domain import weight
+from .domain import Exposure
 
 
 class PackageOptions:
@@ -67,14 +68,49 @@ def members(mask):
         mask ^= bit
 
 
-def best_target(options, current, fallback, deployment, day, cutoff):
+class RiskForecast:
+    """Expected exposure burden until backlogged upgrades can typically be revisited."""
+
+    def __init__(self, day, backlog):
+        self.day = day
+        self.horizon = min(28, 7 + 2 * backlog)
+        self.prefixes = {}
+        self.costs = {}
+        # A fixed prior for uncertainty in when a reported likelihood may materialize.
+        self.cumulative_hazard = tuple(1 - exp(-offset / 10) for offset in range(self.horizon))
+
+    def multipliers(self, advisory):
+        if advisory.exploited_day is not None and advisory.exploited_day <= self.day:
+            return [10000] * self.horizon
+        likelihood = advisory.likelihood
+        if likelihood == 0:
+            return [1000] * self.horizon
+        age = min(1000, max(0, self.day - advisory.published_day))
+        remaining = likelihood * exp(-age / 10)
+        probability = remaining / (1000 - likelihood + remaining)
+        return [1000 + round(9000 * probability * risk) for risk in self.cumulative_hazard]
+
+    def cost(self, advisory, fix_by):
+        on_time = min(self.horizon, max(0, fix_by - self.day + 1))
+        key = (advisory.advisory_id, on_time)
+        if key not in self.costs:
+            if advisory.advisory_id not in self.prefixes:
+                self.prefixes[advisory.advisory_id] = tuple(
+                    accumulate(self.multipliers(advisory), initial=0)
+                )
+            prefix = self.prefixes[advisory.advisory_id]
+            self.costs[key] = advisory.severity * (prefix[-1] + 4 * (prefix[-1] - prefix[on_time]))
+        return self.costs[key]
+
+
+def best_target(options, current, fallback, deployment, forecast, cutoff):
     active = options.affected[current]
     if not options.affected[fallback]:
-        # A subsequent version that reopens an advisory cannot beat zero risk.
+        # The newest risk-free closing target is optimal on every forecast day.
         removed = 0
         for i in members(active):
             advisory = options.advisories[i]
-            removed += weight(deployment, advisory, deployment.exposures[advisory.advisory_id], day)
+            removed += forecast.cost(advisory, deployment.exposures[advisory.advisory_id].fix_by)
         return removed, fallback
 
     old_weights = {}
@@ -93,15 +129,15 @@ def best_target(options, current, fallback, deployment, day, cutoff):
         for i in members(closed):
             if i not in old_weights:
                 advisory = options.advisories[i]
-                old_weights[i] = weight(
-                    deployment, advisory, deployment.exposures[advisory.advisory_id], day,
+                old_weights[i] = forecast.cost(
+                    advisory, deployment.exposures[advisory.advisory_id].fix_by,
                 )
             score += old_weights[i]
         for i in members(affected & ~active):
             if i not in new_weights:
                 advisory = options.advisories[i]
-                exploited = advisory.exploited_day is not None and advisory.exploited_day <= day
-                new_weights[i] = deployment.criticality * advisory.severity * (10 if exploited else 1)
+                deadline = Exposure.open(forecast.day, advisory.severity).fix_by
+                new_weights[i] = forecast.cost(advisory, deadline)
             score -= new_weights[i]
         if best_score is None or score > best_score:
             best_score, best = score, target
@@ -130,12 +166,19 @@ def plan_upgrades(state, day, slots):
             if target is not None:
                 feasible.append((deployment, package, options, current, target))
 
-    scarce = len(feasible) > slots
+    backlog = (len(feasible) + slots - 1) // slots
+    forecast = RiskForecast(day, backlog)
+    wait_by_deployment = {}
     upgrades = []
     for deployment, package, options, current, target in feasible:
         priority = 0
-        if monotonic() < cutoff and (scarce or options.affected[target]):
-            priority, target = best_target(options, current, target, deployment, day, cutoff)
+        if monotonic() < cutoff and (backlog > 1 or options.affected[target]):
+            priority, target = best_target(options, current, target, deployment, forecast, cutoff)
+            if deployment.deployment_id not in wait_by_deployment:
+                gap = min((window - weekday - 1) % 7 + 1 for window in deployment.windows)
+                # A rare maintenance day matters most when capacity could otherwise catch up.
+                wait_by_deployment[deployment.deployment_id] = 1000 + 1000 * (gap - 1) // (gap + backlog)
+            priority *= deployment.criticality * wait_by_deployment[deployment.deployment_id]
         upgrades.append((-priority, deployment.deployment_id, package, options.versions[target]))
     return [
         {"deployment_id": deployment_id, "package": package, "version": version_text(version)}
