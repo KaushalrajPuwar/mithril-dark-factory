@@ -14,6 +14,8 @@
 ![Runtime](https://img.shields.io/badge/Runtime-Python%203.13%20Stdlib%20%C2%B7%200%20Deps-23473c?style=flat-square)
 ![Harnesses](https://img.shields.io/badge/Harnesses-Codex%20%2B%20OpenCode-754369?style=flat-square)
 ![Total Spend](https://img.shields.io/badge/Measured%20Spend-%2430.24%20Total-a5651d?style=flat-square)
+[![Demo Video](https://img.shields.io/badge/Demo%20Video-Watch%20on%20YouTube%20(4%3A37)-c84b31?style=flat-square&logo=youtube&logoColor=white)](https://youtu.be/hyEU9vWRAFg)
+[![Presentation PDF](https://img.shields.io/badge/Presentation-9--Slide%20PDF-181a1c?style=flat-square)](Mithril-Dark-Factory-Presentation.pdf)
 
 <p>
   <strong>Team ChickenPastry</strong> — Kaushal (<code>@kaushal</code>, Leader) &amp; Kunal Mittal (<code>@freakun</code>)
@@ -26,7 +28,9 @@
   <a href="#4-stage-quantitative-proof">Benchmarks</a> &nbsp;·&nbsp;
   <a href="#autonomous-defects-caught">Real Catches</a> &nbsp;·&nbsp;
   <a href="#quick-verification">Verify</a> &nbsp;·&nbsp;
-  <a href="FACTORY.md"><code>FACTORY.md</code></a>
+  <a href="FACTORY.md"><code>FACTORY.md</code></a> &nbsp;·&nbsp;
+  <a href="Mithril-Dark-Factory-Presentation.pdf">Slides (PDF)</a> &nbsp;·&nbsp;
+  <a href="https://youtu.be/hyEU9vWRAFg">Demo Video</a>
 </p>
 
 </div>
@@ -53,6 +57,7 @@
 | **Factory** | **25%** | [`FACTORY.md`](FACTORY.md) · [`mandates/`](mandates/) · [`usage.json`](usage.json) | Turnkey Band setup, `0` Exposure terms in `mandates/`, exact per-seat time & spend across both providers, failure post-mortems, 3-step reuse guide. |
 | **Agent Teamwork** | **25%** | [`room-1.json`](room-1.json) – [`room-4.json`](room-4.json) · `git log --stat` | Four unchanged Band full-session exports (`1` human dispatch/stage, `0` steering), `16` un-squashed per-seat commits, real QA `REJECT → fix → PASS` loop. |
 | **App (Stage 2 UI)** | **20%** | [`stage-2/exposure/dashboard/`](stage-2/exposure/dashboard/) | Editorial Light/Dark operational dashboard (`833 LOC`), masked token toggle, urgency KPIs, 2 reconciled inline SVG charts with hover tooltips, `0` external requests. |
+| **Demo & Slides** | — | [YouTube Demo (4:37)](https://youtu.be/hyEU9vWRAFg) · [`Mithril-Dark-Factory-Presentation.pdf`](Mithril-Dark-Factory-Presentation.pdf) | Full Band Console handoffs, Stage 2 `REJECT → fix → PASS`, live Docker dashboard walkthrough, fresh-clone `4/4` isolated verification, and 9-slide architecture deck. |
 
 ---
 
