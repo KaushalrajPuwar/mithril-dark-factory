@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/kaushalrajpuwar/dev/mithril-workspace",
+  "sessions": 12,
+  "models": {
+    "gpt-6.2-sol": {
+      "input": 2238842,
+      "cache_write": 0,
+      "cache_read": 179544718,
+      "output": 540500,
+      "first": "2026-12-20T04:17:05.612Z",
+      "last": "2026-12-20T14:52:50.777Z",
+      "sessions": 12
+    }
+  }
+}
