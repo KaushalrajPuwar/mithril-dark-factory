@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 310" width="1200" height="310" role="img" aria-label="Mithril Dark Factory — 4-Seat Autonomous Software Factory">
+  <defs>
+    <clipPath id="cardClip"><rect x="0.5" y="0.5" width="1199" height="309" rx="14"/></clipPath>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#e2e5dc" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <rect x="0" y="0" width="1200" height="310" fill="#f4f2ec"/>
+    <rect x="0" y="0" width="1200" height="310" fill="url(#grid)" opacity="0.55"/>
+    <rect x="0" y="0" width="1200" height="5" fill="#23473c"/>
+  </g>
+  <rect x="0.5" y="0.5" width="1199" height="309" rx="14" fill="none" stroke="#d1d7cb" stroke-width="1"/>
+
+  <!-- Brand emblem + Eyebrow -->
+  <g transform="translate(52, 46)">
+    <rect x="0" y="0" width="34" height="34" rx="8" fill="#23473c"/>
+    <circle cx="17" cy="17" r="7.5" fill="none" stroke="#fcfbf7" stroke-width="1.8"/>
+    <path d="M17 6.5V27.5M6.5 17H27.5" stroke="#fcfbf7" stroke-width="1.6" stroke-linecap="round"/>
+    <circle cx="17" cy="17" r="2.2" fill="#fcfbf7"/>
+
+    <text x="48" y="15" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="600" letter-spacing="1.8" fill="#536359">STARFIELD × BAND · DARK FACTORY HACKATHON</text>
+    <text x="48" y="31" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="500" fill="#557c66">TEAM CHICKENPASTRY · EXPOSURE TRACK</text>
+  </g>
+
+  <!-- Editorial Display Title -->
+  <text x="52" y="148" font-family="Georgia, 'Times New Roman', serif" font-size="52" font-weight="700" letter-spacing="-0.8" fill="#202a24">Mithril Dark Factory</text>
+
+  <!-- Subtitle -->
+  <text x="52" y="182" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17" font-weight="400" fill="#536359">Four-seat autonomous software factory shipping frozen, verified, zero-dependency services.</text>
+
+  <!-- Tech Stack Eyelets -->
+  <g transform="translate(52, 214)" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">
+    <rect x="0" y="0" width="128" height="30" rx="6" fill="#fcfbf7" stroke="#d1d7cb"/>
+    <circle cx="15" cy="15" r="4" fill="#557c66"/>
+    <text x="27" y="19.5" fill="#202a24">4 / 4 Isolated</text>
+
+    <rect x="138" y="0" width="154" height="30" rx="6" fill="#fcfbf7" stroke="#d1d7cb"/>
+    <circle cx="153" cy="15" r="4" fill="#23473c"/>
+    <text x="165" y="19.5" fill="#202a24">Python 3.13 Stdlib</text>
+
+    <rect x="302" y="0" width="166" height="30" rx="6" fill="#fcfbf7" stroke="#d1d7cb"/>
+    <circle cx="317" cy="15" r="4" fill="#754369"/>
+    <text x="329" y="19.5" fill="#202a24">Codex + OpenCode</text>
+
+    <rect x="478" y="0" width="164" height="30" rx="6" fill="#fcfbf7" stroke="#d1d7cb"/>
+    <circle cx="493" cy="15" r="4" fill="#a5651d"/>
+    <text x="505" y="19.5" fill="#202a24">$30.24 · 0 Steering</text>
+  </g>
+
+  <!-- Right Panel: 4-Stage Verified Pipeline Card -->
+  <g transform="translate(766, 44)">
+    <rect x="0" y="0" width="382" height="222" rx="10" fill="#fcfbf7" stroke="#d1d7cb" stroke-width="1"/>
+    <text x="22" y="30" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="700" letter-spacing="1.4" fill="#536359">FROZEN DELIVERY PIPELINE</text>
+    <text x="360" y="30" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#557c66">4 / 4 PASS</text>
+    <line x1="22" y1="42" x2="360" y2="42" stroke="#d1d7cb" stroke-width="1"/>
+    <line x1="34" y1="68" x2="34" y2="192" stroke="#d1d7cb" stroke-width="1.5"/>
+
+    <circle cx="34" cy="68" r="6" fill="#557c66"/>
+    <text x="52" y="72" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#202a24">Stage 1</text>
+    <text x="114" y="72" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#536359">422447f</text>
+    <text x="360" y="72" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#536359">8/8 · 272 QA · 18ms dense</text>
+
+    <circle cx="34" cy="110" r="6" fill="#557c66"/>
+    <text x="52" y="114" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#202a24">Stage 2</text>
+    <text x="114" y="114" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#536359">787b56b</text>
+    <text x="360" y="114" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#536359">12/12 · 838 UI · 70.5% mean</text>
+
+    <circle cx="34" cy="152" r="6" fill="#557c66"/>
+    <text x="52" y="156" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#202a24">Stage 3</text>
+    <text x="114" y="156" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#536359">70a36e3</text>
+    <text x="360" y="156" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#536359">6/6 · 376 QA · 79.7% holdout</text>
+
+    <circle cx="34" cy="194" r="6" fill="#23473c"/>
+    <circle cx="34" cy="194" r="9.5" fill="none" stroke="#23473c" stroke-width="1.2" opacity="0.45"/>
+    <text x="52" y="198" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#202a24">Stage 4</text>
+    <text x="114" y="198" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#536359">ba114fb</text>
+    <text x="360" y="198" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#557c66">6/6 · 529 QA · 649K reqs</text>
+  </g>
+</svg>

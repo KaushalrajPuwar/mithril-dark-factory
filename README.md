@@ -1,81 +1,180 @@
-# Mithril Dark Factory
+<div align="center">
 
-**Mithril Dark Factory** is a reusable, 4-seat autonomous software factory built on [Band](https://band.ai) that takes staged specifications from zero to containerized, independently verified, quantitatively optimized releases — with **zero human steering after dispatch**.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/hero-light.svg">
+  <img alt="Mithril Dark Factory — Four-Seat Autonomous Software Factory" src="assets/hero-light.svg" width="100%">
+</picture>
 
-On the **Exposure** track, the factory autonomously delivered all **4 of 4 stages** (`stage-1/` through `stage-4/`), passing every official isolated-mode harness gate (`claimed stage: 4`, `highest contiguous: 4`), `1,426` independent black-box Clause Ledger assertions across stages, `838/838` headless-browser assertions on the Stage 2 operational dashboard, and over `1.15 million` capped-Docker simulation HTTP requests with **zero rule violations, zero timeouts, and zero audit discrepancies**.
+<br/>
+
+![Stages](https://img.shields.io/badge/Stages-4%20%2F%204%20Isolated%20PASS-23473c?style=flat-square)
+![Track](https://img.shields.io/badge/Track-Exposure-557c66?style=flat-square)
+![Team](https://img.shields.io/badge/Team-ChickenPastry-202a24?style=flat-square)
+![Runtime](https://img.shields.io/badge/Runtime-Python%203.13%20Stdlib%20%C2%B7%200%20Deps-23473c?style=flat-square)
+![Harnesses](https://img.shields.io/badge/Harnesses-Codex%20%2B%20OpenCode-754369?style=flat-square)
+![Total Spend](https://img.shields.io/badge/Measured%20Spend-%2430.24%20Total-a5651d?style=flat-square)
+
+<p>
+  <strong>Team ChickenPastry</strong> — Kaushal (<code>@kaushal</code>, Leader) &amp; Kunal Mittal (<code>@freakun</code>)
+</p>
+
+<p>
+  <a href="#how-to-read-this-repository">Judge Map</a> &nbsp;·&nbsp;
+  <a href="#stage-2-operational-dashboard">Dashboard UI</a> &nbsp;·&nbsp;
+  <a href="#factory-architecture">Architecture</a> &nbsp;·&nbsp;
+  <a href="#4-stage-quantitative-proof">Benchmarks</a> &nbsp;·&nbsp;
+  <a href="#autonomous-defects-caught">Real Catches</a> &nbsp;·&nbsp;
+  <a href="#quick-verification">Verify</a> &nbsp;·&nbsp;
+  <a href="FACTORY.md"><code>FACTORY.md</code></a>
+</p>
+
+</div>
 
 ---
 
-## Headline Results (Exposure Track)
+**Mithril Dark Factory** is a generic, reusable **4-seat autonomous software factory** built on [Band](https://band.ai) across two agent harnesses (`Codex` + `OpenCode`) and two model providers (`gpt-6.2-sol` + `mistral/deepseek-v4-1-flash-1017`). Dispatched once per stage with **zero human steering**, the factory took the **Exposure** track from zero to four frozen, zero-dependency, independently certified services.
 
-| Stage | Frozen Commit | Official Isolated Harness | Independent Black-Box QA | Quantitative Unseen Holdout (Capped 2 vCPU / 3 GiB Docker) | Worst Capped-Docker Latency | Active Chat Span |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Stage 1** | [`422447f`](stage-1/) | `8/8` PASS (S2 probe fail) | `272/272` (`C01–C31`) + `SIGKILL` (`137`) | 24 paired cases (`127K` reqs): `largest` `55.8–63.7%`; `dense` **`100.0%`** in `18–19 ms` | HTTP `3.94 ms` p95 / `93.3 ms` max · Plan `57.5 ms` max | `41.2 min` |
-| **Stage 2** | [`787b56b`](stage-2/) | `8/8 + 12/12` PASS (S3 probe fail) | `249/249` (`C01–C35`) + `838/838` Playwright | 26 paired cases (`149K` reqs): **`largest` `70.52%` mean**; `overlap` **`99.99%`**; `dense` **`100.0%`** | HTTP `3.83 ms` p95 / `106.6 ms` max · Plan `99.7 ms` max | `73.9 min` |
-| **Stage 3** | [`70a36e3`](stage-3/) | `8/8 + 12/12 + 6/6` PASS (S4 probe fail) | `376/376` (`C01–C36`) + `SIGKILL` (`137`) | 24 cases (`235K` reqs): **`79.72%` 12-quarter mean** (`staggered/largest` **`89.41%`**, `shared/largest` **`88.55%`**) | HTTP `4.38 ms` p95 / `344.2 ms` max · Plan `189.2 ms` max | `64.4 min` |
-| **Stage 4** | [`ba114fb`](stage-4/) | **`8/8 + 12/12 + 6/6 + 6/6` PASS (`4/4`)** | `529/529` (`C01–C42`) + `838/838` Playwright | 42 cases (`649K` reqs): **`68.00%` 32-qtr mean** (`73.6%` across 24 standard-load qtrs; `staggered/largest` **`80.29%`**, `shared/largest` **`79.85%`**, `interrupted/largest` **`77.40%`**, `interrupted/default` **`70.13%` mean**) | HTTP `7.57 ms` p95 / `315.1 ms` max · Plan `175.2 ms` max | `49.2 min` (`84.6 min` incl. 42-case gate) |
+<div align="center">
 
-- **Zero runtime dependencies:** Every stage runs on pure `python:3.13-slim` stdlib (`10`-line `Dockerfile`, `<0.4 s` health startup, `70–281 MiB` peak container RSS, zero outbound network calls).
-- **Zero human intervention:** `4` total human messages across the entire run (`1` initial dispatch per room); all design decisions, bug catches, formal `REJECT → fix → PASS` loops, and freezes happened autonomously via `@handle` handoffs.
-- **Measured total spend (all 4 seats, all 4 stages):** **`$30.24`** API-equivalent (`$27.84` across 12 Codex `gpt-6.2-sol` sessions in [`usage.json`](usage.json) + `$2.40` across 6 OpenCode `mistral/deepseek-v4-1-flash-1017` QA sessions — averaging **`$7.56` per stage**).
+| **4 / 4 Stages Frozen** | **1.15M+ Docker Sim Reqs** | **838 / 838 UI Checks** | **$30.24 Total Spend** |
+| :---: | :---: | :---: | :---: |
+| `claimed_stage: 4` · `0` prior-stage edits | `0` violations · `0` audit diffs · `≤189 ms` plan | Dual Light/Dark · `0` external loads | `$27.84` Codex + `$2.40` DeepSeek QA |
+
+</div>
 
 ---
 
-## Browser Dashboard (`GET /dashboard`, Stage 2+)
+## How to Read This Repository
 
-The self-hosted operational dashboard (`stage-2/exposure/dashboard/`, carried forward through `stage-4/`) unites visual craft with operational clarity and **zero external asset loads**:
-
-- **Dual Editorial Theme:** Warm ivory Light theme and high-contrast forest-charcoal Dark theme (`localStorage`-persisted), `tabular-nums` alignment on every KPI and table cell, and clean responsive reflow across desktop (`1440×900`) and mobile (`390×844`) with zero horizontal overflow.
-- **Header & Credential Clarity:** Masked bearer credential input with an explicit `Show/Hide` toggle, manual refresh button, and `As of` freshness indicator.
-- **Urgency-First KPIs & Reconciled Inline SVG Charts:** Priority-ordered KPI cards paired with two interactive inline SVG visualizations (severity/state distribution and team backlog mix) with hover tooltips reconciled against compound/overdue states.
-- **High-Signal Operational Table:** Quick status filter pills, team selector, live client-side search, sortable columns, computed relative deadline deltas (`due in Nd` / `overdue by Nd`), subtle critical left-edge striping, and a clickable detail drawer.
-- **Verified:** `838/838` Playwright assertions (`0` console errors, `0` page errors, `0` external network requests) across auth, error, empty, populated, filtered, and light/dark states.
+| Rubric Criterion | Weight | Where to Look | Verified Evidence |
+| :--- | :---: | :--- | :--- |
+| **Exposure Score** | **30%** | [`stage-1/`](stage-1/) – [`stage-4/`](stage-4/) | `4/4` isolated harness PASS, pure Python 3.13 stdlib (`10`-line `Dockerfile`), `79.7%` S3 holdout mean, `80.3%` S4 peak, `≤189.2 ms` max plan latency. |
+| **Factory** | **25%** | [`FACTORY.md`](FACTORY.md) · [`mandates/`](mandates/) · [`usage.json`](usage.json) | Turnkey Band setup, `0` Exposure terms in `mandates/`, exact per-seat time & spend across both providers, failure post-mortems, 3-step reuse guide. |
+| **Agent Teamwork** | **25%** | [`room-1.json`](room-1.json) – [`room-4.json`](room-4.json) · `git log --stat` | Four unchanged Band full-session exports (`1` human dispatch/stage, `0` steering), `16` un-squashed per-seat commits, real QA `REJECT → fix → PASS` loop. |
+| **App (Stage 2 UI)** | **20%** | [`stage-2/exposure/dashboard/`](stage-2/exposure/dashboard/) | Editorial Light/Dark operational dashboard (`833 LOC`), masked token toggle, urgency KPIs, 2 reconciled inline SVG charts with hover tooltips, `0` external requests. |
 
 ---
 
-## Repository Layout
+## Stage 2 Operational Dashboard
 
-```text
-.
-├── README.md                        # Project overview, headline results, quick verification
-├── FACTORY.md                       # Turnkey setup, architecture, measured time & cost, catches, reuse guide
-├── usage.json                       # Harness-generated Codex token usage (12 exact workspace sessions)
-├── room-1.json                      # Unchanged Band full-session export — Stage 1
-├── room-2.json                      # Unchanged Band full-session export — Stage 2
-├── room-3.json                      # Unchanged Band full-session export — Stage 3
-├── room-4.json                      # Unchanged Band full-session export — Stage 4
-├── mandates/                        # Generic, problem-agnostic seat instructions (0 track vocabulary)
-│   ├── lead-architect.md            # @lead-architect — Codex gpt-6.2-sol (high)
-│   ├── core-builder.md              # @core-builder — Codex gpt-6.2-sol (high)
-│   ├── systems-optimizer.md         # @systems-optimizer — Codex gpt-6.2-sol (high)
-│   └── qa-verifier.md               # @qa-verifier — OpenCode mistral/deepseek-v4-1-flash-1017 (high)
-├── stage-1/                         # Frozen Stage 1 service, Dockerfile, RUN.md, unit tests (tree 601b5c56)
-├── stage-2/                         # Frozen Stage 2 service + browser dashboard (tree 9e11518e)
-├── stage-3/                         # Frozen Stage 3 service (dependencies + history) (tree 795ef809)
-└── stage-4/                         # Frozen Stage 4 service (bitemporal state + adaptive planning) (tree 696d5bf6)
+Self-hosted at `GET /dashboard` (built in `stage-2/`, carried through `stage-4/`), uniting editorial typography and high-density operational utility with **zero external fonts, CDNs, or libraries**. Verified across `1440×900` desktop and `390×844` mobile viewports (`838/838` Playwright assertions, `0` console errors, `0` warnings).
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/dashboard-light.png" alt="Stage 2 Exposure Dashboard — Editorial Light Theme (1440×900)" width="100%"/>
+      <sub><strong>Editorial Ivory Light Theme</strong> — Urgency KPIs, reconciled SVG charts, relative deadline deltas, critical row striping</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/dashboard-dark.png" alt="Stage 2 Exposure Dashboard — Forest Charcoal Dark Theme (1440×900)" width="100%"/>
+      <sub><strong>Forest Charcoal Dark Theme</strong> — Persisted toggle, masked token <code>Show/Hide</code>, compound status pills, live search &amp; ecosystem filters</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Factory Architecture
+
+Each stage runs through four role-named Band seats with explicit ownership boundaries and **cross-provider adversarial verification** (`OpenCode` running `DeepSeek v4.1 Flash` independently verifies `Codex` builds from scratch):
+
+```mermaid
+flowchart LR
+    H["Human (1 Dispatch / Stage)"] --> A["Lead Architect<br/>@lead-architect<br/>Codex · gpt-6.2-sol"]
+    A -->|"Clause Ledger C01..Cnn<br/>+ full spec"| B["Core Builder<br/>@core-builder<br/>Codex · gpt-6.2-sol"]
+    A -->|"Parallel baseline<br/>+ simulator profiles"| O["Systems Optimizer<br/>@systems-optimizer<br/>Codex · gpt-6.2-sol"]
+    A -->|"Clause Ledger +<br/>serial Docker slot"| Q["QA Verifier<br/>@qa-verifier<br/>OpenCode · DeepSeek v4.1 Flash"]
+    B -->|"Un-squashed SHA"| O
+    O -->|"Optimized SHA<br/>+ Docker metrics"| Q
+    Q -->|"Formal REJECT<br/>(clause + repro)"| B
+    Q -->|"Independent PASS<br/>(SHA + tree hashes)"| A
 ```
+
+| Seat | Mandate | Stack | Role Boundary | Output % | Spend |
+| :--- | :--- | :--- | :--- | ---: | ---: |
+| **Lead Architect** | [`lead-architect.md`](mandates/lead-architect.md) | Codex · `gpt-6.2-sol` (`high`) | Clause Ledger (`C01..Cnn`), stage copy, serial Docker mutex, tree-hash freeze | `6.6%` | `$4.87` |
+| **Core Builder** | [`core-builder.md`](mandates/core-builder.md) | Codex · `gpt-6.2-sol` (`high`) | Service, crash-safe journal, `Dockerfile`, `RUN.md`, dashboard UI, unit tests | `13.1%` | `$6.54` |
+| **Systems Optimizer** | [`systems-optimizer.md`](mandates/systems-optimizer.md) | Codex · `gpt-6.2-sol` (`high`) | External baseline, capped-Docker multi-profile benchmarks, soft-cutoff planners | `24.1%` | `$16.43` |
+| **QA Verifier** | [`qa-verifier.md`](mandates/qa-verifier.md) | OpenCode · `mistral/deepseek-v4-1-flash-1017` | Independent black-box Clause Ledger suite, `--mode isolated`, `SIGKILL`, Playwright | **`56.2%`** | **`$2.40`** |
+
+---
+
+## 4-Stage Quantitative Proof
+
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/metrics-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/metrics-light.svg">
+  <img alt="4-Stage Exposure Loss Reduction and Capped-Docker Latency Margin" src="assets/metrics-light.svg" width="100%">
+</picture>
+</div>
+
+| Stage | Frozen SHA | Isolated Harness | Independent QA Suite | Capped-Docker Holdout (2 vCPU / 3 GiB) | Max Latency (HTTP / Plan) | Active Span |
+| :--- | :--- | :--- | :--- | :--- | :--- | ---: |
+| **Stage 1** | [`422447f`](stage-1/) | `8/8` PASS *(S2 probe fail)* | `272/272` (`C01–C31`) + `SIGKILL` | `24` cases (`127K` reqs): `largest` `55.8–63.7%`; `dense` **`100.0%`** in `18ms` | `93.3 ms` / `57.5 ms` | `41.2 min` |
+| **Stage 2** | [`787b56b`](stage-2/) | `8/8 + 12/12` *(S3 probe fail)* | `249/249` (`C01–C35`) + `838/838` UI | `26` cases (`149K` reqs): `largest` **`70.52%` mean**; `overlap` **`99.99%`** | `106.6 ms` / `99.7 ms` | `73.9 min` |
+| **Stage 3** | [`70a36e3`](stage-3/) | `8/8 + 12/12 + 6/6` *(S4 fail)* | `376/376` (`C01–C36`) + `SIGKILL` | `24` cases (`235K` reqs): **`79.72%` 12-qtr mean** (`staggered` **`89.41%`**) | `344.2 ms` / `189.2 ms` | `64.4 min` |
+| **Stage 4** | [`ba114fb`](stage-4/) | **`4 / 4` PASS (`32/32`)** | `529/529` (`C01–C42`) + `838/838` UI | `42` cases (`649K` reqs): `73.6%` 24-qtr std-load (`68.0%` all 32; `staggered` **`80.29%`**, `interrupted/default` **`70.13%`**) | `315.1 ms` / `175.2 ms` | `49.2 min` *(84.6m gate)* |
+
+---
+
+## Autonomous Defects Caught
+
+- **Stage 1 (`e82701b → 422447f`):** `Systems Optimizer` caught `4/4` `dense` stress timeouts (`600` adv × `3,000` rel) and replaced linear scans with interval-indexed lookups — flipping `dense` to **`100.0%` reduction in `18–19 ms`**.
+- **Stage 2 (`94e5339 → REJECT B1 → 787b56b`):** Cross-model `QA Verifier` formally **REJECTED** `94e5339` when `dashboard.css:270` (`text-transform: capitalize`) broke `'open'` DOM matching (`11/12`); `Core Builder` shipped a surgical 1-line fix (`787b56b`) and QA re-certified to `12/12` + `838/838` Playwright `PASS`.
+- **Stage 3 (`79fb78f → 960aff6`, `a5cfee8 → 70a36e3`):** Fixed Stage 1→3 vs. 2→3 `as_of` history-floor preservation (`C31`); `Systems Optimizer` caught rare `707–880 ms` spikes and bounded search to **`189.2 ms` max** while `Lead Architect` withdrew QA's superseded `a5cfee8` verdict for clean re-certification.
+- **Stage 4 (`ba114fb`):** `Systems Optimizer` preflight detected an exiting QA container (`qa-stage4-88223`) and held its 42-case Docker gate until QA confirmed zero running containers — preserving single-container isolation across `648,881` requests.
 
 ---
 
 ## Quick Verification
 
-From the official buildathon harness repository:
-
 ```bash
-# 1. Offline submission check (gates 1, 2, mandate genericity, room integrity, secret scan)
+# 1. Offline gates (mandate genericity, seat-slug match, room export integrity, secret scan)
 python -m harness check /path/to/mithril-dark-factory --track exposure
 
-# 2. Isolated end-to-end verification across all four frozen stages (no outbound network)
+# 2. Isolated end-to-end verification across all 4 frozen stages (zero outbound network)
 python -m harness run --track exposure --repo /path/to/mithril-dark-factory --all --mode isolated
 ```
 
-To run any individual stage directly (for example, Stage 2 with its live browser dashboard):
+<details>
+<summary><strong>Run the Stage 2 Live Dashboard Locally</strong></summary>
 
 ```bash
 cd stage-2
 docker build -t exposure-stage2 .
 docker run --rm -p 8080:8080 -v "$(pwd)/.data:/data" exposure-stage2
-# Open http://localhost:8080/dashboard (see stage-2/RUN.md for full curl walkthrough)
+# Open http://localhost:8080/dashboard (full curl walkthrough in stage-2/RUN.md)
 ```
 
-See [`FACTORY.md`](FACTORY.md) for the complete factory architecture, copy-paste Band setup, per-seat cost and wall-clock accounting, autonomous defect recoveries, and instructions for pointing the factory at any new problem.
+</details>
+
+<details>
+<summary><strong>Repository Layout &amp; Frozen Stage Tree Hashes</strong></summary>
+
+```text
+mithril-dark-factory/
+├── README.md                        # Team, track, visual overview, and judge navigation map
+├── FACTORY.md                       # Architecture, copy-paste Band setup, time & spend, failure fixes, reuse guide
+├── usage.json                       # Harness-generated Codex usage (12 exact sessions, $27.84, 0 flags)
+├── room-1.json … room-4.json        # Unchanged Band full-session downloads (1 human dispatch per stage)
+├── mandates/                        # Generic, zero-track-vocabulary seat mandates
+│   ├── lead-architect.md            # @lead-architect · Codex gpt-6.2-sol (high)
+│   ├── core-builder.md              # @core-builder · Codex gpt-6.2-sol (high)
+│   ├── systems-optimizer.md         # @systems-optimizer · Codex gpt-6.2-sol (high)
+│   └── qa-verifier.md               # @qa-verifier · OpenCode mistral/deepseek-v4-1-flash-1017 (high)
+├── assets/                          # Light/Dark README header & metric SVGs + Stage 2 UI screenshots
+├── stage-1/                         # Frozen @ 422447f (tree 601b5c5618e228045d0ec92d61a3ec3c2f9a4869)
+├── stage-2/                         # Frozen @ 787b56b (tree 9e11518e71b09ac800663e5a8153fff007c4952b)
+├── stage-3/                         # Frozen @ 70a36e3 (tree 795ef809e4f81a672e8b1eff0ed3525f0395d1c7)
+└── stage-4/                         # Frozen @ ba114fb (tree 696d5bf6330388befdbe38968158ef2d565e9d91)
+```
+
+</details>
+
+---
+
+<div align="center">
+<sub>Full turnkey setup, cost accounting, failure post-mortems, and problem-agnostic reuse guide in <a href="FACTORY.md"><strong>FACTORY.md</strong></a>.</sub>
+</div>

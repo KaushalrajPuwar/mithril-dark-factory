@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-label="4-Stage Exposure Loss Reduction and Capped-Docker Latency Margin">
+  <rect x="0.5" y="0.5" width="1199" height="339" rx="12" fill="#f4f2ec" stroke="#d1d7cb" stroke-width="1"/>
+
+  <g transform="translate(20, 20)">
+    <rect x="0" y="0" width="570" height="300" rx="10" fill="#fcfbf7" stroke="#d1d7cb" stroke-width="1"/>
+    <text x="26" y="34" font-family="Georgia, 'Times New Roman', serif" font-size="19" font-weight="700" fill="#202a24">Unseen Holdout Loss Reduction</text>
+    <text x="26" y="54" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="#536359">Improvement over §14 reference policy · capped 2 vCPU / 3 GiB Docker · 0 violations</text>
+    <line x1="26" y1="68" x2="544" y2="68" stroke="#d1d7cb" stroke-width="1"/>
+    
+    <text x="26" y="104" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 1 · largest peak</text>
+    <rect x="188" y="94" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="188" y="94" width="191.1" height="12" rx="4" fill="#557c66"/>
+    <text x="544" y="104" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">63.7%</text>
+    <text x="26" y="140" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 2 · largest mean</text>
+    <rect x="188" y="130" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="188" y="130" width="211.5" height="12" rx="4" fill="#557c66"/>
+    <text x="544" y="140" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">70.5%</text>
+    <text x="26" y="176" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 3 · 12-qtr mean</text>
+    <rect x="188" y="166" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="188" y="166" width="239.1" height="12" rx="4" fill="#23473c"/>
+    <text x="544" y="176" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">79.7%</text>
+    <text x="26" y="212" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 3 · staggered max</text>
+    <rect x="188" y="202" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="188" y="202" width="268.2" height="12" rx="4" fill="#23473c"/>
+    <text x="544" y="212" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">89.4%</text>
+    <text x="26" y="248" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 4 · 24-qtr mean</text>
+    <rect x="188" y="238" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="188" y="238" width="220.8" height="12" rx="4" fill="#754369"/>
+    <text x="544" y="248" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">73.6%</text>
+    <text x="26" y="284" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 4 · staggered max</text>
+    <rect x="188" y="274" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="188" y="274" width="240.9" height="12" rx="4" fill="#754369"/>
+    <text x="544" y="284" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">80.3%</text>
+  </g>
+
+  <g transform="translate(610, 20)">
+    <rect x="0" y="0" width="570" height="300" rx="10" fill="#fcfbf7" stroke="#d1d7cb" stroke-width="1"/>
+    <text x="26" y="34" font-family="Georgia, 'Times New Roman', serif" font-size="19" font-weight="700" fill="#202a24">Capped-Docker Latency vs. 1,000 ms Cliff</text>
+    <text x="26" y="54" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="#536359">Worst-case response across 1.15M+ HTTP requests · &gt;5× safety margin</text>
+    <line x1="26" y1="68" x2="544" y2="68" stroke="#d1d7cb" stroke-width="1"/>
+
+    <line x1="282.0" y1="84" x2="282.0" y2="274" stroke="#a5651d" stroke-width="1.2" stroke-dasharray="4 4" opacity="0.75"/>
+    <text x="282.0" y="289" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#a5651d">400ms soft cap</text>
+
+    <line x1="462" y1="84" x2="462" y2="274" stroke="#a74335" stroke-width="1.5" stroke-dasharray="4 3" opacity="0.85"/>
+    <text x="462" y="289" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" fill="#a74335">1,000ms WorldError</text>
+
+    
+    <text x="26" y="104" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 1 · max plan</text>
+    <rect x="162" y="94" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="162" y="94" width="17.2" height="12" rx="4" fill="#557c66"/>
+    <text x="544" y="104" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">57.5 ms</text>
+    <text x="26" y="146" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 2 · max plan</text>
+    <rect x="162" y="136" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="162" y="136" width="29.9" height="12" rx="4" fill="#557c66"/>
+    <text x="544" y="146" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">99.7 ms</text>
+    <text x="26" y="188" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 3 · max plan</text>
+    <rect x="162" y="178" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="162" y="178" width="56.8" height="12" rx="4" fill="#23473c"/>
+    <text x="544" y="188" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">189.2 ms</text>
+    <text x="26" y="230" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 4 · max plan</text>
+    <rect x="162" y="220" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="162" y="220" width="52.6" height="12" rx="4" fill="#23473c"/>
+    <text x="544" y="230" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">175.2 ms</text>
+    <text x="26" y="272" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500" fill="#202a24">Stage 4 · HTTP p95</text>
+    <rect x="162" y="262" width="300" height="12" rx="4" fill="#eae7de"/>
+    <rect x="162" y="262" width="5.0" height="12" rx="4" fill="#557c66"/>
+    <text x="544" y="272" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" fill="#202a24">7.6 ms</text>
+  </g>
+</svg>
